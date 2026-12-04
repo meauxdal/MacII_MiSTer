@@ -1,0 +1,52 @@
+# Macintosh II for MiSTer
+
+## Build and firmware
+
+The Quartus project is `MacII.qpf`. Its current configuration in
+`MacII.qsf` selects the Macintosh IIcx. The core loads Apple firmware
+through MiSTer Main at startup, so building the RBF requires no Apple ROM
+files. The synthesized FPU uses the project's checked-in microcode.
+
+Generate the startup files locally with Python 3 and your MAME ROMs. For
+example, from the repository root:
+
+```sh
+python scripts/prepare_firmware.py maciicx mac2fdhd.zip adbmodem.zip nb_m2vc.zip
+```
+
+Pass the actual paths to your ZIPs. The script also accepts extracted ROM
+files and identifies each dump by size and SHA-1, so ZIP members can be
+renamed or stored in a merged set. For other archive formats, extract
+the required files first. The default output is `firmware/<target>/`,
+which Git ignores. Copy the generated `boot*.rom` files to the
+corresponding core folder under MiSTer's `games/`.
+
+The firmware slots follow the db0 SE/30 and IIcx cores. The system ROM
+and ADB slots also match the IIci core. MiSTer Main sends each slot at
+index `N << 6`.
+
+| Target and MiSTer folder | `boot0.rom` System | `boot1.rom` Built-in video | `boot2.rom` ADB | `boot3.rom` NuBus video |
+| --- | --- | --- | --- | --- |
+| `macii` / `MACII` | `9779d2c4.rom` (Rev B, `macii`) | Unused | 342S0440-B | Toby |
+| `maciicx` / `MACIICX` | `97221136.rom` (`mac2fdhd` parent or standalone `maciicx`) | Unused | 342S0440-B | Toby |
+| `macse30` / `MACSE30` | `97221136.rom` (`mac2fdhd` parent or standalone `macse30`) | `se30vrom.uk6` from `macse30` | 342S0440-B | Unused |
+
+ADB is `342s0440-b.bin` from `adbmodem`. Toby is `342-0008-a.bin`
+from `nb_m2vc`. Both are used byte for byte as dumped. Older Mac II
+installations should move any existing `boot1.rom` and `boot2.rom`
+aside before copying the generated files, since those names used to
+hold NuBus card dumps.
+
+The older Verilator harness and NuBus modules use a separate output
+directory. To generate their Rev B system ROM, optional fast-boot patch,
+and High Resolution and 8*24 declaration ROM images:
+
+```sh
+python scripts/prepare_firmware.py legacy macii.zip nb_m2hr.zip nb_mdc824.zip
+```
+
+The legacy harness reads from `../firmware/legacy/` when run from
+`verilator/`.
+
+- Initially forked from [MacPlus](https://github.com/MiSTer-devel/MacPlus_MiSTer)
+- [snow](https://github.com/twvd/snow) emulator used as reference

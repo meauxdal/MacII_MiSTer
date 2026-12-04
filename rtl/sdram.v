@@ -1,0 +1,229 @@
+//
+// sdram.v
+//
+// sdram controller implementation for the MiST board
+// 
+// Copyright (c) 2015 Till Harbaum <till@harbaum.org> 
+// 
+// This source file is free software: you can redistribute it and/or modify 
+// it under the terms of the GNU General Public License as published 
+// by the Free Software Foundation, either version 3 of the License, or 
+// (at your option) any later version. 
+// 
+// This source file is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of 
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the 
+// GNU General Public License for more details.
+// 
+// You should have received a copy of the GNU General Public License 
+// along with this program.  If not, see <http://www.gnu.org/licenses/>. 
+//
+
+module sdram 
+(
+	// interface to the MT48LC16M16 chip
+	output              sd_clk,
+	inout  reg [15:0]   sd_data,    // 16 bit bidirectional data bus
+	output reg [12:0]   sd_addr,    // 13 bit multiplexed address bus
+	output     [1:0]    sd_dqm,     // two byte masks
+	output reg [1:0]    sd_ba,      // two banks
+	output              sd_cs,      // a single chip select
+	output              sd_we,      // write enable
+	output              sd_ras,     // row address select
+	output              sd_cas,     // columns address select
+
+	// cpu/chipset interface
+	input               init,       // init signal after FPGA config to initialize RAM
+	input               clk_64,     // sdram is accessed at 64MHz
+	input               clk_8,      // 8MHz chipset clock to which sdram state machine is synchronized
+
+	input [15:0]        din,        // data input from chipset/cpu
+	output reg [15:0]   dout,       // data output to chipset/cpu
+	output reg [23:0]   dout_addr,  // DBG: word-address that produced `dout` (coherency probe; pruned when unconnected)
+	input [23:0]        addr,       // 24 bit word address
+	input [1:0]         ds,         // upper/lower data strobe
+	input               oe,         // cpu/chipset requests read
+	input               we,         // cpu/chipset requests write
+	output              dbg_we_latch // DBG: slot latched CMD_WRITE (phantom-write probe)
+);
+
+localparam RASCAS_DELAY   = 3'd2;   // tRCD=20ns -> 3 cycles@128MHz
+localparam BURST_LENGTH   = 3'b000; // 000=1, 001=2, 010=4, 011=8
+localparam ACCESS_TYPE    = 1'b0;   // 0=sequential, 1=interleaved
+localparam CAS_LATENCY    = 3'd2;   // 2/3 allowed
+localparam OP_MODE        = 2'b00;  // only 00 (standard operation) allowed
+localparam NO_WRITE_BURST = 1'b1;   // 0= write burst enabled, 1=only single access write
+
+localparam MODE = { 3'b000, NO_WRITE_BURST, OP_MODE, CAS_LATENCY, ACCESS_TYPE, BURST_LENGTH}; 
+
+
+// ---------------------------------------------------------------------
+// ------------------------ cycle state machine ------------------------
+// ---------------------------------------------------------------------
+
+// The state machine runs at 128Mhz synchronous to the 8 Mhz chipset clock.
+// It wraps from T15 to T0 on the rising edge of clk_8
+
+localparam STATE_FIRST     = 3'd0;   // first state in cycle
+localparam STATE_CMD_START = 3'd0;   // state in which a new command can be started
+localparam STATE_CMD_CONT  = STATE_CMD_START  + RASCAS_DELAY; // command can be continued
+localparam STATE_READ      = STATE_CMD_CONT + CAS_LATENCY + 4'd1;
+localparam STATE_LAST      = 3'd7;  // last state in cycle
+
+reg [2:0] t;
+always @(posedge clk_64) begin
+	// 128Mhz counter synchronous to 8 Mhz clock
+	// force counter to pass state 0 exactly after the rising edge of clk_8
+	if(((t == STATE_LAST)  && ( clk_8 == 0)) ||
+		((t == STATE_FIRST) && ( clk_8 == 1)) ||
+		((t != STATE_LAST) && (t != STATE_FIRST)))
+			t <= t + 3'd1;
+end
+
+// ---------------------------------------------------------------------
+// --------------------------- startup/reset ---------------------------
+// ---------------------------------------------------------------------
+
+// JEDEC SDR-SDRAM init: ~126us of NOPs after the clock starts (the chip wants
+// 100us of stable clock before the first command — the FPGA was just
+// reconfigured, so the SDRAM clock was dead/floating until the PLL locked),
+// then PRECHARGE ALL -> 8x AUTO REFRESH -> LOAD MODE. The previous sequence
+// (31 chipset cycles ~4us, ZERO refreshes; its "wait 1ms" comment was wrong)
+// relied on the chip state the PREVIOUS core left behind; whether the mode
+// register write took was per-load luck — the cold-load flakiness ("core
+// reload corrupts the following load"; clears after loading a different core
+// first). Ported from MacLC 0bbe6bd (HW-validated). Content-preserving
+// (NOPs/refreshes/MRS only). MacII init = !sys_locked: asserted only at
+// cold config until the PLL locks, so the ladder runs on stable clock and well
+// before the ROM download.
+reg [9:0] reset;
+always @(posedge clk_64) begin
+	if(init)	reset <= 10'h3ff;
+	else if((t == STATE_LAST) && (reset != 0))
+		reset <= reset - 10'd1;
+end
+
+initial reset = 10'h3FF;
+
+// ---------------------------------------------------------------------
+// ------------------ generate ram control signals ---------------------
+// ---------------------------------------------------------------------
+
+// all possible commands
+localparam CMD_INHIBIT         = 4'b1111;
+localparam CMD_NOP             = 4'b0111;
+localparam CMD_ACTIVE          = 4'b0011;
+localparam CMD_READ            = 4'b0101;
+localparam CMD_WRITE           = 4'b0100;
+localparam CMD_BURST_TERMINATE = 4'b0110;
+localparam CMD_PRECHARGE       = 4'b0010;
+localparam CMD_AUTO_REFRESH    = 4'b0001;
+localparam CMD_LOAD_MODE       = 4'b0000;
+
+reg [3:0] sd_cmd;   // current command sent to sd ram
+
+// drive control signals according to current command
+assign sd_cs  = sd_cmd[3];
+assign sd_ras = sd_cmd[2];
+assign sd_cas = sd_cmd[1];
+assign sd_we  = sd_cmd[0];
+assign sd_dqm = sd_addr[12:11];
+
+reg oe_latch, we_latch;
+reg [23:0] addr_latch;   // DBG: addr captured at slot t=0, travels with dout to STATE_READ
+// DBG (2026-07-17, phantom-write probe): expose the command-latch state so the
+// top level can verify a CPU-owned write slot actually latched CMD_WRITE. A
+// late-settling `we` at STATE_CMD_START turns the slot into AUTO_REFRESH (the
+// idle-else below) while the top's slot-start handshake still completes DTACK
+// — a silently lost write, invisible to wr_escape_cnt.
+assign dbg_we_latch = we_latch;
+
+always @(posedge clk_64) begin
+	sd_cmd <= CMD_INHIBIT;  // default: idle
+	sd_data <= 16'bZZZZZZZZZZZZZZZZ;
+
+	if(reset != 0) begin
+		// init ladder, one command slot per chipset cycle (~123ns apart):
+		// 1023..65 = NOP wait (>=100us), 64 = PRECHARGE ALL, 56/52/../28 =
+		// 8x AUTO REFRESH, 2 = LOAD MODE. tRP/tRFC/tMRD are all satisfied by
+		// orders of magnitude at this spacing. (Ported from MacLC 0bbe6bd.)
+		if(t == STATE_CMD_START) begin
+
+			if(reset == 64) begin
+				sd_cmd <= CMD_PRECHARGE;
+				sd_addr[10] <= 1'b1;      // precharge all banks
+			end
+
+			if(reset >= 28 && reset <= 56 && reset[1:0] == 2'b00)
+				sd_cmd <= CMD_AUTO_REFRESH;
+
+			if(reset == 2) begin
+				sd_cmd <= CMD_LOAD_MODE;
+				sd_addr <= MODE;
+			end
+
+		end
+	end else begin
+		// normal operation
+
+		// RAS phase
+		// -------------------  cpu/chipset read/write ----------------------
+		if(t == STATE_CMD_START) begin
+			{oe_latch, we_latch} <= {oe, we};
+			addr_latch <= addr;   // DBG: tag this slot's read data with its own address
+			if (we || oe) begin
+				sd_cmd <= CMD_ACTIVE;
+				// A12 selects the upper 16 MiB on modules with 13 row bits.
+				sd_addr <= { addr[23], addr[19:8] };
+				sd_ba <= addr[21:20];
+			end
+		// ------------------------ no access --------------------------
+			else begin
+				sd_cmd <= CMD_AUTO_REFRESH;
+			end
+		end
+
+		// CAS phase 
+		if(t == STATE_CMD_CONT && (we_latch || oe_latch)) begin
+			sd_cmd <= we_latch?CMD_WRITE:CMD_READ;
+			if (we_latch) sd_data <= din;
+			// always return both bytes in a read. The cpu may not
+			// need it, but the caches need to be able to store everything
+			sd_addr <= { we_latch ? ~ds : 2'b00, 2'b10, addr_latch[22], addr_latch[7:0] };  // auto precharge
+		end
+
+		// Data ready
+		if (t == STATE_READ && oe_latch) begin
+			dout      <= sd_data;
+			dout_addr <= addr_latch;   // DBG: this dout was produced by addr_latch
+		end
+
+	end
+end
+
+altddio_out
+#(
+	.extend_oe_disable("OFF"),
+	.intended_device_family("Cyclone V"),
+	.invert_output("OFF"),
+	.lpm_hint("UNUSED"),
+	.lpm_type("altddio_out"),
+	.oe_reg("UNREGISTERED"),
+	.power_up_high("OFF"),
+	.width(1)
+)
+sdramclk_ddr
+(
+	.datain_h(1'b0),
+	.datain_l(1'b1),
+	.outclock(clk_64),
+	.dataout(sd_clk),
+	.aclr(1'b0),
+	.aset(1'b0),
+	.oe(1'b1),
+	.outclocken(1'b1),
+	.sclr(1'b0),
+	.sset(1'b0)
+);
+
+endmodule

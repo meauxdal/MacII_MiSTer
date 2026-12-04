@@ -1,0 +1,77 @@
+-- The CPU020 probe on the kernel alone (gen.py has the program).
+library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+use std.textio.all;
+entity tb is generic (C020 : integer := 0;
+  PROG : string := "program.hex";   -- gen.py or gen_cmpbcc.py's image
+  WS : integer := 0;                 -- wait clocks (clkena_in low) per bus access
+  P16 : integer := 0);               -- 1: $3800-$38FF is a 16-bit port (DSACK "01")
+end;
+architecture a of tb is
+  signal clk : std_logic := '0';
+  signal nReset : std_logic := '0';
+  signal data_in, data_write, addr_out : std_logic_vector(31 downto 0);
+  signal nWr : std_logic; signal busstate, siz : std_logic_vector(1 downto 0);
+  signal FC : std_logic_vector(2 downto 0); signal berr : std_logic;
+  type mem_t is array (0 to 65535) of std_logic_vector(15 downto 0);
+  signal done : boolean := false;
+  signal clkena : std_logic := '1';
+  signal dsack : std_logic_vector(1 downto 0) := "00";
+begin
+  clk <= not clk after 5 ns when not done;
+  dut : entity work.TG68KdotC_Kernel
+    generic map (SR_Read => 2, VBR_Stackframe => 2, extAddr_Mode => 2, MUL_Mode => 2, DIV_Mode => 2,
+                 BitField => 2, BarrelShifter => 2, MUL_Hardware => 1, CPU020 => C020, DATA_WIDTH => 32)
+    port map (clk => clk, nReset => nReset, clkena_in => clkena, beat_valid => '1', data_in => data_in,
+              dsack => dsack, IPL => "111", IPL_autovector => '1', berr => berr, CPU => "10",
+              pmmu_walker_ack => '0', pmmu_walker_data => (others => '0'), pmmu_walker_berr => '0',
+              addr_out => addr_out, data_write => data_write, siz => siz, nWr => nWr,
+              busstate => busstate, FC => FC);
+  -- CPU space holds nothing: a coprocessor access ends in a bus error
+  -- the 16-bit port answers on D31-D16 (UM 7.2.1), as the LC's RAM and
+  -- the Mac II's 16-bit NuBus and I/O devices do
+  dsack <= "01" when P16 = 1 and addr_out(31 downto 8) = x"000038" and busstate /= "01" else "00";
+  berr <= '1' when FC = "111" and (busstate = "10" or busstate = "11") else '0';
+  process
+    variable mem : mem_t;
+    file f : text; variable l : line; variable w : std_logic_vector(15 downto 0); variable i, n, tail : integer;
+    variable a : integer; variable sn : integer; variable wc : integer := 0;
+    impure function rd(ad : integer) return std_logic_vector is
+    begin return mem(ad / 2) & mem(ad / 2 + 1); end;
+    procedure pr(s : string; ad : integer) is variable o : line;
+    begin write(o, s); write(o, string'("=")); hwrite(o, rd(ad)); writeline(output, o); end;
+  begin
+    file_open(f, PROG, read_mode); i := 0;
+    while not endfile(f) loop readline(f, l); hread(l, w); mem(i) := w; i := i + 1; end loop;
+    data_in <= (others => '0');
+    for k in 1 to 20 loop wait until rising_edge(clk); end loop;
+    nReset <= '1'; tail := -1; n := 0;
+    while n < 200000 loop
+      wait until falling_edge(clk);
+      a := to_integer(unsigned(addr_out(16 downto 2))) * 2;
+      if busstate = "11" and nWr = '0' and FC /= "111" then
+        if siz = "00" then sn := 4; else sn := to_integer(unsigned(siz)); end if;
+        if addr_out(1 downto 0) = "00" then mem(a)(15 downto 8) := data_write(31 downto 24); end if;
+        if to_integer(unsigned(addr_out(1 downto 0))) <= 1 and to_integer(unsigned(addr_out(1 downto 0))) + sn > 1 then mem(a)(7 downto 0) := data_write(23 downto 16); end if;
+        if to_integer(unsigned(addr_out(1 downto 0))) <= 2 and to_integer(unsigned(addr_out(1 downto 0))) + sn > 2 then mem(a+1)(15 downto 8) := data_write(15 downto 8); end if;
+        if to_integer(unsigned(addr_out(1 downto 0))) + sn > 3 then mem(a+1)(7 downto 0) := data_write(7 downto 0); end if;
+        if addr_out = x"00003FFC" and tail < 0 then tail := 20; end if;
+      end if;
+      if busstate /= "01" and wc < WS then clkena <= '0'; wc := wc + 1;
+      else clkena <= '1'; wc := 0; end if;
+      a := to_integer(unsigned(addr_out(16 downto 2))) * 2;
+      if dsack = "01" then
+        a := to_integer(unsigned(addr_out(16 downto 1)));
+        data_in <= mem(a) & mem(a);
+      else
+        data_in <= mem(a) & mem(a + 1);
+      end if;
+      if tail > 0 then tail := tail - 1; end if;
+      exit when tail = 0;
+      n := n + 1;
+    end loop;
+    pr("marker", 16#3FFC#); pr("Fline_super", 16#3000#); pr("CACR", 16#3004#);
+    pr("Fline_total", 16#3008#); pr("priv", 16#300C#);
+    pr("cmpA", 16#3010#); pr("cmpB", 16#3014#);
+    done <= true; wait;
+  end process;
+end;
