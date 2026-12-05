@@ -399,7 +399,14 @@ module se30_machine #(
   wire  [7:0] via1_pa_out, via1_pa_oe, via1_pb_out, via1_pb_oe;
   wire  [7:0] via2_pa_out, via2_pa_oe, via2_pb_out, via2_pb_oe;
   wire  [6:0] via1_ifr, via1_ier, via2_ifr, via2_ier;
-  wire  [7:0] via1_pa_ext = {scc_w_req_n, 7'h7F};       // PA7 SCCWREQ*; PA6-0 undriven (ALTVID, HDSEL, OVERLAY, SYNC out; PDS straps)
+  // PA7 SCCWREQ*; PA6-0 undriven (ALTVID, HDSEL, OVERLAY, SYNC out; PDS
+  // straps).  The Mac II (CPU020) reads PA6 low, as MAME's macii via_in_a
+  // ($81) does.  Its ROM tests PA6 at $4080073E to choose the floppy
+  // controller - low the IWM at $50F16000, high one at $50F1C000, which this
+  // machine does not decode - and with the IIcx's pull-up it polled that
+  // empty address forever, before the chime (sim/machine, 2026-12-05).
+  // PA4 must stay high as an input: it is OVERLAY (below) out of reset.
+  wire  [7:0] via1_pa_ext = {scc_w_req_n, !CPU020, 6'h3F};
   wire  [7:0] via1_pb_ext = {4'b1111, adb_int_n, 2'b11, rtc_d};   // PB3 ADB-INT*, PB0 the clock's data; the rest undriven or outputs
   // the IIcx (plan 14.2 items 2-3): IRQ*1 is slot $9's card; PB3 is open (reads 1), which with PA6's
   // pull-up makes box flag 2.  The Mac II (CPU020, with IICX) has the same lines: its ROM reads no

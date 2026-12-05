@@ -1,0 +1,9 @@
+work/
+rom.hex
+declrom.hex
+run.log
+transcript
+*.wlf
+run_iicx.log
+se30_fdhd_sim.v
+run_cpu020_*.log
