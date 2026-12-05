@@ -9,8 +9,9 @@
 //   ed., chapter 11; MAME's nubus_m2video.cpp is a cross-check only.
 //
 // THE CARD'S SPACE (20 address bits decoded: it mirrors every 1 MB)
-//   $00000-$7FFFF  VRAM, 512 KB, held in two places (14.3 item 4, option A,
-//                  with compaction).  A page is 480 rows of rowBytes =
+//   $00000-$7FFFF  VRAM, 512 KB. The SDRAM backend stores the full aperture
+//                  in address order. In the BRAM fallback (14.3 item 4),
+//                  a page is 480 rows of rowBytes =
 //                  128 << depth, page 0 at $20, pages contiguous (8-bit 1,
 //                  4-bit 2, 2-bit 3, 1-bit 5); of each row only the first
 //                  80 << depth bytes are shown.  Those visible bytes of every
@@ -55,7 +56,8 @@
 `timescale 1ns/1ps
 
 module nubus_tfb #(
-  parameter VRAM_LW = 76800            // the visible VRAM in block RAM, longwords (307,200 bytes: 8-bit's page, 4-bit's two)
+  parameter VRAM_LW = 76800,           // visible VRAM in block RAM, longwords
+  parameter SDRAM_VRAM = 0
 ) (
   input             clk,               // clk_sys
   input             reset_n,
@@ -76,7 +78,7 @@ module nubus_tfb #(
   input      [11:0] rom_waddr,
   input       [7:0] rom_wdata,
 
-  // the VRAM above the block RAM, in SDRAM
+  // SDRAM VRAM CPU port (in BRAM builds, only the unpacked part)
   output reg        up_req,
   output reg        up_we,
   output reg [16:0] up_addr,           // longword address in the card's 512 KB
@@ -84,6 +86,16 @@ module nubus_tfb #(
   output reg [31:0] up_wdata,
   input      [31:0] up_rdata,
   input             up_ack,
+
+  // Dedicated scanout port, used when the full aperture is in SDRAM
+  input             clk_mem,
+  input             scan_reset_n,
+  output            sc_req,
+  output            sc_urgent,
+  output     [16:2] sc_offset,          // aligned longword offset in the aperture
+  input             sc_take,
+  input             sc_valid,
+  input      [31:0] sc_data,
 
   // the board instrument (plan 14.3 step 6; MacSE30.sv's PCRD): the last
   // four bytes written to register 15 as the bus carried them (newest in
@@ -108,6 +120,10 @@ module nubus_tfb #(
   reg [15:0] base;                     // registers 2:3, longwords
   wire [16:0] lw = addr[18:2];
 
+  wire        in_bram, line_valid;
+  wire [31:0] cpu_vq, pix_vq;
+  wire [16:0] pix_lw;
+  generate if (!SDRAM_VRAM) begin : g_bram_cpu
   // the compaction (THE CARD'S SPACE above): the CPU's byte offset to its
   // row across the pages and its column, by the depth in register 15
   wire [18:0] rel     = addr[18:0] - 19'd32;
@@ -121,19 +137,22 @@ module nubus_tfb #(
   // raises sel (iicx_nuchip.v), so these are settled by then, and the
   // arithmetic above never sits between a register and 300 M10K
   reg  [16:0] blw;
-  reg         in_bram;
-  always @(posedge clk) begin blw <= pk_byte[18:2]; in_bram <= a_vram && visible; end
+  reg         packed_sel;
+  always @(posedge clk) begin blw <= pk_byte[18:2]; packed_sel <= a_vram && visible; end
+  assign in_bram = packed_sel;
 
   // ------------------------------------------------- the VRAM, block RAM
   // Four byte lanes, each one true dual-port RAM (tfb_vram_lane, below):
   // the CPU's read/write port on clk, the scan-out's read port on clk_pix.
-  wire [31:0] cpu_vq, pix_vq;
-  wire [16:0] pix_lw;
   genvar ln;
-  generate for (ln = 0; ln < 4; ln = ln + 1) begin : lane
+  for (ln = 0; ln < 4; ln = ln + 1) begin : lane
     tfb_vram_lane #(.WORDS(VRAM_LW)) ram (
       .clk_a(clk), .addr_a(blw), .we_a(sel && !rw && in_bram && be[ln] && !ack), .d_a(wdata[8*ln +: 8]), .q_a(cpu_vq[8*ln +: 8]),
       .clk_b(clk_pix), .addr_b(pix_lw), .q_b(pix_vq[8*ln +: 8]));
+  end
+  end else begin : g_sdram_cpu
+    assign in_bram = 1'b0;
+    assign cpu_vq = 32'd0;
   end endgenerate
 
   // ------------------------------------------------ the declaration ROM
@@ -298,12 +317,19 @@ module nubus_tfb #(
     hc <= (hc == 10'd863) ? 10'd0 : hc + 1'b1;
     if (hc == 10'd863) begin
       vc <= (vc == 10'd524) ? 10'd0 : vc + 1'b1;
-      if (vc == 10'd524) begin depth_p <= depth_s; base_p <= base_s; end
       if (vc == 10'd479) vbl_tog <= ~vbl_tog;
+    end
+    // For SDRAM take the frame's settings before prefetching its first
+    // line, in the last line of vertical blanking.
+    if (vc == 10'd524 && (SDRAM_VRAM ? hc == 10'd0 : hc == 10'd863)) begin
+      depth_p <= depth_s; base_p <= base_s;
     end
   end
   initial begin hc = 0; vc = 0; vbl_tog = 0; depth_p = 0; base_p = 16'd8; end
 
+  wire  [9:0] x = hc;
+  wire [16:0] col_lw = {7'd0, x} >> (5 - depth_p);
+  generate if (!SDRAM_VRAM) begin : g_bram_scan
   // the longword holding this pixel, in the packed block RAM: the page's
   // first row (from the base) plus the line, times the visible width
   // (20 << depth longwords), plus x >> (5 - depth).  The line's start is
@@ -318,14 +344,40 @@ module nubus_tfb #(
   reg  [16:0] line_lw;
   always @(posedge clk_pix)
     if (hc == 10'd863) line_lw <= (vc == 10'd524) ? top_lw : line_lw + {9'd0, vis_lw};
-  wire  [9:0] x = hc;
-  wire [16:0] col_lw = {7'd0, x} >> (5 - depth_p);
   assign pix_lw = line_lw + col_lw;
+  assign line_valid = 1'b1;
+  assign sc_req = 1'b0;
+  assign sc_urgent = 1'b0;
+  assign sc_offset = 15'd0;
+  end else begin : g_sdram_scan
+    wire first_line = vc == 10'd524;
+    reg frame_primed = 1'b0;
+    wire next_visible = first_line || (frame_primed && vc < 10'd479);
+    wire [8:0] row_words = 9'd32 << depth_p;
+    reg [16:0] next_lw;
+    // Track the native row stride (with 512 KB aperture wrap).
+    always @(posedge clk_pix) begin
+      if (first_line && hc == 10'd1) begin
+        frame_primed <= 1;
+        next_lw <= {1'b0, base_p};
+      end
+      if (next_visible && hc == 10'd863) next_lw <= next_lw + {8'b0, row_words};
+    end
+    tfb_scan scan (
+      .clk_mem(clk_mem), .clk_pix(clk_pix), .reset_n(scan_reset_n),
+      .line_start(next_visible && hc == 10'd2), .line_end(hc == 10'd863),
+      .line_addr(next_lw), .line_words(8'd20 << depth_p), .col(col_lw[7:0]),
+      .pix_word(pix_vq), .line_valid(line_valid),
+      .sc_req(sc_req), .sc_urgent(sc_urgent), .sc_offset(sc_offset),
+      .sc_take(sc_take), .sc_valid(sc_valid), .sc_data(sc_data)
+    );
+    assign pix_lw = 17'd0;
+  end endgenerate
 
   // the pipeline: address (0), VRAM word (1), CLUT read (2), RGB out (3)
   reg  [9:0] x1;
   reg  [1:0] d1;
-  reg  [1:0] hsd, vsd, hbd, vbd;
+  reg  [1:0] hsd, vsd, hbd, vbd, valid_d;
   reg  [7:0] pix;
   always @(posedge clk_pix) begin
     x1 <= x; d1 <= depth_p;
@@ -333,6 +385,7 @@ module nubus_tfb #(
     vsd <= {vsd[0], !((vc >= 10'd483) && (vc < 10'd486))};
     hbd <= {hbd[0], hc >= 10'd640};
     vbd <= {vbd[0], vc >= 10'd480};
+    valid_d <= {valid_d[0], line_valid};
   end
   // the pixel's bits from the word (big-endian: the leftmost pixel in the
   // top bits), placed in the top of the CLUT index, inverted (INVERSION)
@@ -352,7 +405,7 @@ module nubus_tfb #(
   reg [23:0] clut_pq;
   always @(posedge clk_pix) clut_pq <= clut[pix];
   always @(posedge clk_pix) begin
-    {r, g, b} <= (hbd[1] || vbd[1]) ? 24'h0 : clut_pq;
+    {r, g, b} <= (hbd[1] || vbd[1] || !valid_d[1]) ? 24'h0 : clut_pq;
     hs_n <= hsd[1]; vs_n <= vsd[1]; hblank <= hbd[1]; vblank <= vbd[1];
   end
 

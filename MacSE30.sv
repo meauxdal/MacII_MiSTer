@@ -175,6 +175,13 @@ localparam CPU020 = 1;
 localparam CPU020 = 0;
 `endif
 
+// Opt in for Macintosh II bring-up with Toby. The BRAM backend is the default.
+`ifdef TOBY_SDRAM
+localparam TOBY_SDRAM = CPU020 && IICX;
+`else
+localparam TOBY_SDRAM = 0;
+`endif
+
 localparam CONF_STR = {
 `ifdef MACII
 	"MACII;;",
@@ -575,6 +582,9 @@ wire        vr_req, vr_we, vr_ack;
 wire [22:0] vr_addr;
 wire  [3:0] vr_be;
 wire [31:0] vr_wdata, vr_rdata;
+wire        sc_req, sc_urgent, sc_take, sc_valid;
+wire [22:2] sc_addr;
+wire [31:0] sc_data;
 wire [15:0] dk_wdata, dk_rdata;
 wire [15:0] ld_dbg, en_dbg;
 // writing (plan 5.15, and MFM 5.16): the drive's recording and arcs, the
@@ -885,7 +895,7 @@ wire [23:0] raw_addr;
 wire        dqm_force;
 wire        raw_chip;                   // a raw experiment on chip 1 (plan 13.6)
 
-se30_sdram sdram
+se30_sdram #(.SCANOUT(TOBY_SDRAM)) sdram
 (
 	.clk(clk_mem), .clk_sdc(clk_sdc), .clk_capa(clk_capa), .clk_capb(clk_capb), .phi(phi), .reset_n(pll_locked),
 	.ready(sdram_ready), .cap_sel(cap_sel), .cap_ok(cap_ok), .cap_fail_a(cap_fail_a), .cap_fail_b(cap_fail_b),
@@ -897,6 +907,7 @@ se30_sdram sdram
 	.dl_req(dl_req), .dl_addr(dl_addr), .dl_data(dl_data), .dl_ack(dl_ack),
 	.dk_req(dk_req), .dk_we(dk_we), .dk_addr(dk_addr), .dk_wdata(dk_wdata), .dk_rdata(dk_rdata), .dk_ack(dk_ack),
 	.vr_req(vr_req), .vr_we(vr_we), .vr_addr(vr_addr), .vr_be(vr_be), .vr_wdata(vr_wdata), .vr_rdata(vr_rdata), .vr_ack(vr_ack),
+	.sc_req(sc_req), .sc_urgent(sc_urgent), .sc_addr(sc_addr), .sc_take(sc_take), .sc_valid(sc_valid), .sc_data(sc_data),
 	.raw_req(raw_req), .raw_ctl(raw_ctl), .raw_addr(raw_addr), .raw_chip(raw_chip), .raw_ack(raw_ack),
 	.dbg_dqm_force(dqm_force), .dbg_wr(dbg_sdw),
 	.sd_clk(SDRAM_CLK), .sd_cke(SDRAM_CKE), .sd_addr(SDRAM_A), .sd_ba(SDRAM_BA), .sd_dq(SDRAM_DQ),
@@ -946,7 +957,8 @@ end
 // before the ADB mouse takes them (rtl/se30_adb_dev.v, se30_mouse_speed).
 se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mouse), .ps2_out(ps2_mouse_s));
 
-se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .KCLK(KCLK), .IICX(IICX), .CPU020(CPU020)) machine
+se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .KCLK(KCLK), .IICX(IICX),
+	.CPU020(CPU020), .TOBY_SDRAM(TOBY_SDRAM)) machine
 (
 	.clk(clk_sys), .clk_k(clk_k), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size),
 	.mem_start(mem_start), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
@@ -955,6 +967,8 @@ se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .KCLK(KCLK), .IICX(II
 	.cardrom_we(cardrom_we), .cardrom_waddr(cardrom_waddr), .cardrom_wdata(cardrom_wdata), .clk_pix(clk_pix),
 	.poweroff_req(poweroff_req),
 	.vr_req(vr_req), .vr_we(vr_we), .vr_addr(vr_addr), .vr_be(vr_be), .vr_wdata(vr_wdata), .vr_rdata(vr_rdata), .vr_ack(vr_ack),
+	.clk_mem(clk_mem), .scan_reset_n(pll_locked),
+	.sc_req(sc_req), .sc_urgent(sc_urgent), .sc_addr(sc_addr), .sc_take(sc_take), .sc_valid(sc_valid), .sc_data(sc_data),
 	.vidout(vidout), .rgb(rgb), .dbg_card(dbg_card), .hsync_n(hsync_n), .vsync_n(vsync_n), .hblank(hblank), .vblank(vblank),
 	.dbg_tr_addr(dbg_tr_addr), .dbg_tr_data(dbg_tr_data), .dbg_tr_wptr(dbg_tr_wptr),
 	.nmi_n(1'b1),

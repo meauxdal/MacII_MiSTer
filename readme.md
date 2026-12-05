@@ -7,6 +7,21 @@ The Quartus project is `MacII.qpf`. Its current configuration in
 through MiSTer Main at startup, so building the RBF requires no Apple ROM
 files. The synthesized FPU uses the project's checked-in microcode.
 
+### Toby SDRAM prototype
+
+For Macintosh II builds with both `MACII` and `MACIICX` defined, add
+`set_global_assignment -name VERILOG_MACRO "TOBY_SDRAM=1"` to
+`MacII.qsf` to select SDRAM-backed VRAM. The default uses Toby's existing
+packed BRAM backend. The prototype maps the full 512 KiB aperture at
+20 MiB in SDRAM and prefetches each line into one of two on-chip buffers.
+
+Run `bash sim/toby/run.sh` with Icarus Verilog and the sibling
+`MacSE30_MiSTer_db0` checkout. The bench checks all four depths while
+the CPU and disk ports are active. An alternate db0 path can be passed
+as the first argument.
+
+### Firmware
+
 Generate the startup files locally with Python 3 and your MAME ROMs. For
 example, from the repository root:
 

@@ -4,6 +4,7 @@ set_global_assignment -name VERILOG_FILE rtl/hmmu.v
 set_global_assignment -name VERILOG_FILE rtl/se30_glue.v
 set_global_assignment -name VERILOG_FILE rtl/se30_video.v
 set_global_assignment -name VERILOG_FILE rtl/nubus_tfb.v
+set_global_assignment -name VERILOG_FILE rtl/tfb_scan.v
 set_global_assignment -name VERILOG_FILE rtl/iicx_nuchip.v
 set_global_assignment -name VERILOG_FILE rtl/iicx_power.v
 set_global_assignment -name VERILOG_FILE rtl/se30_ncr53c80.v

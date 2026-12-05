@@ -83,7 +83,8 @@ module se30_machine #(
   parameter KCLK        = 0,                 // 1: the CPU kernel on clk_k (tg68k.v CLOCKING; the IIci's 25 MHz)
   parameter ROM_AW      = 16,                // the ROM's longword address bits (16 = 256 KB; 17 = 512 KB, the IIci ROM bench)
   parameter IICX        = 0,                 // the Macintosh IIcx build (plan Section 14): the card in slot $9 for the 1-bit video, its identity lines
-  parameter CPU020      = 0                  // 1: the Macintosh II's 68020 with no 68851 (tg68k.v CPU020)
+  parameter CPU020      = 0,                 // 1: the Macintosh II's 68020 with no 68851 (tg68k.v CPU020)
+  parameter TOBY_SDRAM  = 0
 ) (
   input         clk,
   input         clk_k,                 // KCLK: the CPU clock, clk / 2, rising at the end of each phi1 clk
@@ -120,6 +121,14 @@ module se30_machine #(
   output [31:0] vr_wdata,
   input  [31:0] vr_rdata,
   input         vr_ack,
+  input         clk_mem,
+  input         scan_reset_n,
+  output        sc_req,
+  output        sc_urgent,
+  output [22:2] sc_addr,
+  input         sc_take,
+  input         sc_valid,
+  input  [31:0] sc_data,
 
   // the IIcx's soft power (plan 14.2 item 9): VIA2 PB2, /POWEROFF, driven low
   output        poweroff_req,
@@ -569,23 +578,29 @@ module se30_machine #(
     wire [19:0] card_addr;
     wire  [3:0] card_be;
     wire [31:0] card_wdata, card_rdata;
-    wire [16:0] up_addr;                       // the card's upper-VRAM longword
+    localparam [22:0] TOBY_BASE = 23'h500000;   // 20 MiB, in longwords
+    wire [16:0] up_addr;
+    wire [16:2] sc_offset;
     iicx_nuchip nuchip (
       .clk(clk), .reset_n(reset_n),
       .sel(slot_sel), .addr(cpu_addr), .rw(cpu_rw_n), .be(slot_be), .wdata(cpu_dout),
       .rdata(nb_rdata), .dsack_n(nb_dsack_n), .berr(nb_berr), .tm_pb54(nb_tm), .nb_tick(nb_tick),
       .card_sel(card_sel), .card_addr(card_addr), .card_rw(card_rw), .card_be(card_be),
       .card_wdata(card_wdata), .card_rdata(card_rdata), .card_ack(card_ack));
-    nubus_tfb card (
+    nubus_tfb #(.SDRAM_VRAM(TOBY_SDRAM)) card (
       .clk(clk), .reset_n(reset_n), .nb_tick(nb_tick),
       .sel(card_sel), .rw(card_rw), .addr(card_addr), .be(card_be), .wdata(card_wdata),
       .rdata(card_rdata), .ack(card_ack), .irq_n(card_irq_n),
       .rom_we(cardrom_we), .rom_waddr(cardrom_waddr), .rom_wdata(cardrom_wdata),
       .up_req(vr_req), .up_we(vr_we), .up_addr(up_addr), .up_be(vr_be), .up_wdata(vr_wdata), .up_rdata(vr_rdata), .up_ack(vr_ack),
+      .clk_mem(clk_mem), .scan_reset_n(scan_reset_n),
+      .sc_req(sc_req), .sc_urgent(sc_urgent), .sc_offset(sc_offset),
+      .sc_take(sc_take), .sc_valid(sc_valid), .sc_data(sc_data),
       .dbg(dbg_card),
       .clk_pix(clk_pix), .r(rgb[23:16]), .g(rgb[15:8]), .b(rgb[7:0]),
       .hs_n(hsync_n), .vs_n(vsync_n), .hblank(hblank), .vblank(vblank));
-    assign vr_addr = 23'h500000 + {6'd0, up_addr};     // longword $500000 = word $A00000 = 20 MB (plan 14.3 item 4)
+    assign vr_addr = {TOBY_BASE[22:17], up_addr};
+    assign sc_addr = {TOBY_BASE[22:17], sc_offset};
 
     // the board trace (plan 14.3 step 6): every write the card receives
     // outside its VRAM (registers, RAMDAC, the VBL area), every NuBus
@@ -614,6 +629,7 @@ module se30_machine #(
     assign dbg_tr_wptr = tr_wp;
   end else begin : g_se30
     assign vr_req = 1'b0; assign vr_we = 1'b0; assign vr_addr = 23'h0; assign vr_be = 4'h0; assign vr_wdata = 32'h0;
+    assign sc_req = 1'b0; assign sc_urgent = 1'b0; assign sc_addr = 21'd0;
     assign card_irq_n = 1'b1; assign nb_dsack_n = 2'b11; assign nb_rdata = 32'h0; assign nb_berr = 1'b0; assign nb_tm = 2'b11;
     assign rgb = {24{~vidout}};
     assign dbg_card = 64'd0;

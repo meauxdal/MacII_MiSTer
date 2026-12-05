@@ -258,11 +258,13 @@
 //           the chip) or when no start has come for 63 clocks - where a
 //           start arriving mid-access waits for it, which GLUE (waiting
 //           on the acknowledge) takes as a wait state.
-//   vr_*    the IIcx card's VRAM above its block RAM (plan 14.3 item 4): one
+//   vr_*    Toby's CPU VRAM port (above block RAM in the fallback): one
 //           longword read or written with byte enables, as a CPU access
 //           is (two masked WRITEs; a READ's two words), the disk port's
 //           level handshake and window - only the CPU reaches it, over the
-//           NuBus, which waits for it.  Below the disk port in priority.
+//           NuBus, which waits for it. Below the disk port in priority.
+//   sc_*    Toby's dedicated scanout port, enabled by SCANOUT. Reads four
+//           aligned longwords in one row, with priority near a deadline.
 //   ready   the power-up ladder and the training have run.
 //   cap_sel the capture in use: 0 = A, 1 = B.  cap_ok {A clean, B clean};
 //           cap_fail_a/b the failure counts, saturating at 16,383.  c1_ok
@@ -271,7 +273,8 @@
 `timescale 1ns/1ps
 
 module se30_sdram #(
-  parameter TR_READS_LOG2 = 16       // the training's reads per capture, as a power of two
+  parameter TR_READS_LOG2 = 16,      // the training's reads per capture, as a power of two
+  parameter SCANOUT = 0
 ) (
   input             clk,               // 94.0032 MHz, 3 x clk_sys
   input             clk_sdc,           // clk + 1.064 ns: the chip's clock, inverted at the pin
@@ -315,6 +318,15 @@ module se30_sdram #(
   input      [31:0] vr_wdata,
   output reg [31:0] vr_rdata,
   output reg        vr_ack,
+
+  // Scanout (clk domain). Take an aligned 16-byte request, then return
+  // four longwords in order, one per sc_valid pulse.
+  input             sc_req,
+  input             sc_urgent,
+  input      [22:2] sc_addr,          // aligned longword address in the first 32 MB
+  output            sc_take,
+  output reg        sc_valid,
+  output reg [31:0] sc_data,
 
   // the raw experiment port (clk_sys domain; the header)
   input             raw_req,
@@ -504,7 +516,7 @@ module se30_sdram #(
 
   // --------------------------------------------------- the sequencer
   localparam [3:0] S_INIT = 4'd0, S_IDLE = 4'd1, S_ACC = 4'd2, S_DONE = 4'd3, S_DL = 4'd4, S_TRAIN = 4'd5, S_RAW = 4'd6, S_DK = 4'd7,
-                   S_VR = 4'd8;
+                   S_VR = 4'd8, S_SCAN = 4'd9;
   reg  [3:0] state;
   reg  [3:0] seq;                      // clocks since the ACTIVE
   // seq's next value, and its comparisons registered from it: the output
@@ -544,6 +556,11 @@ module se30_sdram #(
   reg  [8:0] v_col_r;
   reg  [3:0] v_be_r;
   reg [31:0] v_wdata_r;
+  wire [23:0] sc_word = {sc_addr, 3'b000};
+  reg  [1:0] sc_bank;
+  reg  [8:3] sc_col;
+  reg [15:0] sc_hi;
+  reg  [3:0] sc_run;                    // priority bursts since the last CPU grant, saturating at eight
   reg [14:0] init_cnt;
   reg  [3:0] init_step;                // 0 pause, 1 precharge, 2-9 refreshes, 10 mode, 11 settle
   reg  [1:0] tr_step;                  // the training: 0 write the pair, 1 read it, 2 judge and switch
@@ -576,6 +593,17 @@ module se30_sdram #(
   // a CPU access may begin: a start (this clock or pending) or a request
   // whose start was missed, the chip ready for an ACTIVE, no overdue refresh
   wire       go = (start_rise || start_pend || req_q) && (busy == 0) && !ref_force;
+  wire       refresh_window = ref_due || (ref_early && win_ref);
+  wire       dk_wait = dk_req_q && !dk_ack && win_dk;
+  wire       vr_wait = vr_req_q && !vr_ack && win_dk;
+  wire       scan_reserve = SCANOUT && sc_urgent;
+  wire       scan_yield = (sc_run == 4'd8) && go;
+  // Before the deadline reserve, give the existing ports their usual
+  // windows. At the reserve, service scanout ahead of CPU and disk, with
+  // refresh able to run at every burst boundary.
+  assign sc_take = SCANOUT && state == S_IDLE && busy == 0 && sc_req &&
+                   !refresh_window && !scan_yield && !(dl_req_q && !dl_ack) &&
+                   (sc_urgent || (!go && !dk_wait && !vr_wait && win_dk));
 
   always @(posedge clk or negedge reset_n)
     if (!reset_n) begin
@@ -583,6 +611,7 @@ module se30_sdram #(
       cmd <= CMD_INHIBIT; sd_addr <= 0; sd_ba <= 0; dq_pre <= 0; oe_pre <= 0;
       cpu_ack <= 0; cpu_rdata <= 0; dl_ack <= 0; raw_ack <= 0; ref_cnt <= 0; ref_due <= 0; ref_early <= 0; ref_force <= 0;
       dk_ack <= 0; dk_rdata <= 0; vr_ack <= 0; vr_rdata <= 0;
+      sc_valid <= 0; sc_data <= 0; sc_hi <= 0; sc_bank <= 0; sc_col <= 0; sc_run <= 0;
       v_we_r <= 0; v_bank_r <= 0; v_col_r <= 0; v_be_r <= 0; v_wdata_r <= 0;
       since_start <= 6'd63; win_ref <= 0; win_dk <= 1;
       start_pend <= 0; a_we <= 0; a_written <= 0; a_chip_r <= 0; a_bank_r <= 0; a_row_r <= 0; a_col_r <= 0; a_be <= 0; a_wdata <= 0;
@@ -594,6 +623,8 @@ module se30_sdram #(
       seq_n = seq;
       cmd    <= CMD_NOP;
       c1_dup <= 0;
+      sc_valid <= 0;
+      if (!scan_reserve) sc_run <= 0;
       if (busy != 0) busy <= busy - 1'b1;
       if (ref_cnt != 10'h3FF) ref_cnt <= ref_cnt + 1'b1;
       ref_due   <= (ref_cnt >= REF_PERIOD);
@@ -700,29 +731,38 @@ module se30_sdram #(
         // needs the chip, so a stream of RAM cycles never waits for it;
         // once due it goes at the first idle clock (the bus has been idle,
         // so no stream is running); overdue, it outranks a start.  Then a
-        // download word.
+        // download word. Urgent scanout can take the bus in batches of up
+        // to eight bursts before yielding at a pending CPU start.
         S_IDLE: begin
           if (busy == 0) begin
-            if (go) begin
+            if (sc_take) begin
+              cmd <= CMD_ACTIVE; sd_ba <= sc_word[23:22]; sd_addr <= sc_word[21:9];
+              sc_bank <= sc_word[23:22]; sc_col <= sc_word[8:3];
+              if (scan_reserve && sc_run != 4'd8) sc_run <= sc_run + 1'b1;
+              seq_n = 1; state <= S_SCAN;
+            end else if (scan_reserve && !sc_req && !refresh_window && !scan_yield) begin
+              // The last longword is crossing the client handshake.
+            end else if (go && !(scan_reserve && refresh_window)) begin
               cmd <= {a_chip, CMD_ACTIVE[2:0]}; sd_ba <= a_bank; sd_addr <= a_row;
               a_we <= we_q; a_written <= 0; a_chip_r <= a_chip; a_bank_r <= a_bank; a_row_r <= a_row; a_col_r <= a_col;
               a_be <= xs_be; a_wdata <= xs_wdata;
               seq_n = 1; busy <= ACT_BUSY; start_pend <= 0;
+              sc_run <= 0;
               state <= S_ACC;
-            end else if (ref_due || (ref_early && win_ref)) begin
+            end else if (refresh_window) begin
               cmd <= CMD_REFRESH; busy <= REF_BUSY + 1'b1; ref_cnt <= 0;
               c1_dup <= 1; c1_cmd <= CMD_REFRESH[2:0];                // the second chip's, next clock
             end else if (dl_req_q && !dl_ack) begin
               cmd <= CMD_ACTIVE; sd_ba <= d_bank; sd_addr <= d_row;
               seq_n = 1; busy <= ACT_BUSY;
               state <= S_DL;
-            end else if (dk_req_q && !dk_ack && win_dk) begin
+            end else if (dk_wait) begin
               // a disk word: in the window after a start, or on an idle bus
               cmd <= CMD_ACTIVE; sd_ba <= k_bank; sd_addr <= k_row;
               k_we_r <= xs_dk_we; k_bank_r <= k_bank; k_col_r <= k_col; k_wdata_r <= xs_dk_wdata;
               seq_n = 1; busy <= ACT_BUSY;
               state <= S_DK;
-            end else if (vr_req_q && !vr_ack && win_dk) begin
+            end else if (vr_wait) begin
               // a VRAM longword: the disk's window, the disk first
               cmd <= CMD_ACTIVE; sd_ba <= v_word[23:22]; sd_addr <= v_word[21:9];
               v_we_r <= xs_vr_we; v_bank_r <= v_word[23:22]; v_col_r <= v_word[8:0];
@@ -865,6 +905,23 @@ module se30_sdram #(
             if (seq_is3) begin cmd <= CMD_WRITE; sd_ba <= v_bank_r; sd_addr <= {~v_be_r[1:0], 1'b1, 1'b0, v_col_r | 9'd1}; end
             if (seq == 4'd4) state <= S_IDLE;
           end
+        end
+
+        // ------------------------------------------ a scanout burst
+        // Four BL2 READs in one row with continuous data. Use the usual
+        // capture path (first halfword five clocks after its READ). The
+        // final READ auto-precharges, with tRP met before clock 15.
+        S_SCAN: begin
+          seq_n = seq + 1'b1;
+          if (seq_ge2 && seq <= 4'd8 && !seq[0]) begin
+            cmd <= CMD_READ; sd_ba <= sc_bank;
+            sd_addr <= {2'b00, (seq == 4'd8), 1'b0, sc_col, (seq[2:1] - 2'd1), 1'b0};
+          end
+          if (seq >= 4'd7 && seq <= 4'd14) begin
+            if (seq[0]) sc_hi <= dq_m;
+            else begin sc_valid <= 1; sc_data <= {sc_hi, dq_m}; end
+          end
+          if (seq == 4'd14) state <= S_IDLE;
         end
 
         // ------------------------------------- a raw experiment (the header)
