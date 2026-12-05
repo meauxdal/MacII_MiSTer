@@ -149,18 +149,26 @@ localparam CDROM_EN = 0;
 localparam CDROM_EN = 1;
 `endif
 
-// The Macintosh IIcx build (plan Section 14): MacIIcx.qsf defines MACIICX.
-// The same machine with the Macintosh II Video Card in NuBus slot $9 in
-// place of the built-in 1-bit screen, the IIcx's identity lines, its own
-// menu name (games/MACIICX, its own settings) and the card's ROM as
-// boot3.rom.
+// The NuBus video-card platform, shared by the Macintosh II (this repo's
+// target) and the Macintosh IIcx (plan Section 14): the Macintosh II Video
+// Card (Toby) in NuBus slot $9 in place of the built-in 1-bit screen, the
+// card machines' identity lines, soft power, and the card's declaration ROM
+// as boot3.rom.  MACII and MACIICX both select it; IICX is the RTL flag the
+// machine keys off (se30_machine.v, se30_glue.v).  MACII additionally makes
+// the CPU a 68020 (CPU020, below); MACIICX leaves it the 68030 with its PMMU.
 `ifdef MACIICX
+`define MAC_VIDCARD
+`endif
+`ifdef MACII
+`define MAC_VIDCARD
+`endif
+`ifdef MAC_VIDCARD
 localparam IICX = 1;
 `else
 localparam IICX = 0;
 `endif
 
-// The Macintosh II build: MACII (with MACIICX) makes the CPU a 68020 with
+// The Macintosh II build: MACII makes the CPU a 68020 with
 // no 68851 (tg68k.v CPU020) behind the Mac II's HMMU, and boot0.rom the
 // Mac II's 256 KB ROM (Rev B, checksum $9779D2C4, reset PC $4080002A: the
 // same size and entry as the IIcx's, so the download and GLUE's ROM decode
@@ -212,7 +220,7 @@ localparam CONF_STR = {
 	"h2O[11:10],Memory,8 MB,16 MB,32 MB,64 MB;",
 `endif
 	"O[7:6],Mouse speed,Normal,/2,/4,/8;",
-`ifdef MACIICX
+`ifdef MAC_VIDCARD
 	"O[5],Power switch,Normal,Locked on;",
 `endif
 	"-;",
@@ -368,7 +376,7 @@ wire clk_k;                 // SE30_KCLK only: the CPU kernel's clock (below)
 // the framework's HDMI clock switch and its reconfigured PLL need it:
 // KNOWN ISSUES 24.  The SE/30 build has no card.
 wire clk_pix;
-`ifndef MACIICX
+`ifndef MAC_VIDCARD
 assign clk_pix = clk_sys;
 `endif
 pll pll
@@ -382,7 +390,7 @@ pll pll
 	.outclk_4(clk_capb),
 `ifdef SE30_KCLK
 	.outclk_5(clk_k),
-`elsif MACIICX
+`elsif MAC_VIDCARD
 	.outclk_5(clk_pix),
 `endif
 	.locked(pll_locked)

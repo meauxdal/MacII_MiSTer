@@ -13,7 +13,7 @@
 //                                    A, for slow silicon
 //   outclk_4  clk_capb  94.0032 MHz  clk_mem - 2.261 ns: read-data capture
 //                                    B, for fast silicon
-//   outclk_5  clk_pix   30.2153 MHz  IIcx only (`MACIICX): the video card's
+//   outclk_5  clk_pix   30.2153 MHz  card machines (`MACII/`MACIICX): the card's
 //                                    dot clock, the nearest this VCO comes
 //                                    to the card's 30.24 MHz (-0.082 %)
 //
@@ -46,11 +46,14 @@ module pll (
 `ifdef MACIICX
 `define SE30_PLL6
 `endif
+`ifdef MACII
+`define SE30_PLL6
+`endif
 `ifdef SE30_KCLK
 `define SE30_PLL6
 `endif
 `ifdef SE30_PLL6
-		output wire  outclk_5, // outclk5.clk - the IIcx card's dot clock
+		output wire  outclk_5, // outclk5.clk - the card's dot clock (II/IIcx)
 `endif
 		output wire  locked    //  locked.export
 	);

@@ -34,11 +34,22 @@ module  pll_0002(
 `ifdef MACIICX
 `define SE30_PLL6
 `endif
+`ifdef MACII
+`define SE30_PLL6
+`endif
 `ifdef SE30_KCLK
 `define SE30_PLL6
 `endif
+// The video card's dot clock (30.2153 MHz on the 846.0288 MHz VCO): the
+// Macintosh II and the IIcx carry the same card, so both select it.
+`ifdef MACIICX
+`define SE30_VIDPLL
+`endif
+`ifdef MACII
+`define SE30_VIDPLL
+`endif
 `ifdef SE30_PLL6
-	// interface 'outclk5' - the IIcx card's dot clock (KNOWN ISSUES 24)
+	// interface 'outclk5' - the card's dot clock, II/IIcx (KNOWN ISSUES 24)
 	output wire outclk_5,
 `endif
 	// interface 'locked'
@@ -51,7 +62,7 @@ module  pll_0002(
 		.operation_mode("direct"),
 `ifdef SE30_KCLK
 		.number_of_clocks(6),
-`elsif MACIICX
+`elsif SE30_VIDPLL
 		.number_of_clocks(6),
 `else
 		.number_of_clocks(5),
@@ -80,7 +91,7 @@ module  pll_0002(
 `endif
 `ifdef SE30_KCLK
 		.phase_shift2("1042 ps"),
-`elsif MACIICX
+`elsif SE30_VIDPLL
 		.phase_shift2("1034 ps"),
 `else
 		.phase_shift2("1064 ps"),
@@ -93,7 +104,7 @@ module  pll_0002(
 `endif
 `ifdef SE30_KCLK
 		.phase_shift3("4167 ps"),
-`elsif MACIICX
+`elsif SE30_VIDPLL
 		.phase_shift3("10342 ps"),
 `else
 		.phase_shift3("10372 ps"),
@@ -106,7 +117,7 @@ module  pll_0002(
 `endif
 `ifdef SE30_KCLK
 		.phase_shift4("6250 ps"),
-`elsif MACIICX
+`elsif SE30_VIDPLL
 		.phase_shift4("8419 ps"),
 `else
 		.phase_shift4("8377 ps"),
@@ -114,7 +125,7 @@ module  pll_0002(
 		.duty_cycle4(50),
 `ifdef SE30_KCLK
 		.output_clock_frequency5("25.000000 MHz"),
-`elsif MACIICX
+`elsif SE30_VIDPLL
 		.output_clock_frequency5("30.2153142857 MHz"),
 `else
 		.output_clock_frequency5("0 MHz"),

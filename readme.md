@@ -2,14 +2,16 @@
 
 ## Build and firmware
 
-The Quartus project is `MacII.qpf`. Its current configuration in
-`MacII.qsf` selects the Macintosh IIcx. The core loads Apple firmware
-through MiSTer Main at startup, so building the RBF requires no Apple ROM
-files. The synthesized FPU uses the project's checked-in microcode.
+The Quartus project is `MacII.qpf`. Its configuration in `MacII.qsf`
+selects the Macintosh II (`MACII`); defining `MACIICX` instead builds the
+Macintosh IIcx on the same video-card platform. The core loads Apple
+firmware through MiSTer Main at startup, so building the RBF requires no
+Apple ROM files. The synthesized FPU uses the project's checked-in
+microcode.
 
 ### Toby SDRAM prototype
 
-For Macintosh II builds with both `MACII` and `MACIICX` defined, add
+For Macintosh II builds, add
 `set_global_assignment -name VERILOG_MACRO "TOBY_SDRAM=1"` to
 `MacII.qsf` to select SDRAM-backed VRAM. The default uses Toby's existing
 packed BRAM backend. The prototype maps the full 512 KiB aperture at
@@ -26,7 +28,7 @@ Generate the startup files locally with Python 3 and your MAME ROMs. For
 example, from the repository root:
 
 ```sh
-python scripts/prepare_firmware.py maciicx mac2fdhd.zip adbmodem.zip nb_m2vc.zip
+python scripts/prepare_firmware.py macii macii.zip adbmodem.zip nb_m2vc.zip
 ```
 
 Pass the actual paths to your ZIPs. The script also accepts extracted ROM
