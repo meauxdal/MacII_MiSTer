@@ -156,6 +156,15 @@ localparam CDROM_EN = 1;
 // as boot3.rom.  MACII and MACIICX both select it; IICX is the RTL flag the
 // machine keys off (se30_machine.v, se30_glue.v).  MACII additionally makes
 // the CPU a 68020 (CPU020, below); MACIICX leaves it the 68030 with its PMMU.
+// MACIIX builds the Macintosh IIx: the IIcx build (68030, the universal ROM
+// $97221136 as boot0.rom, memory menu) with the IIx's identity lines, VIA1
+// PA6 and VIA2 PB3 low (se30_machine.v IIX).  Its menu name is MACIIX.
+`ifdef MACIIX
+`define MAC_VIDCARD
+localparam IIX = 1;
+`else
+localparam IIX = 0;
+`endif
 `ifdef MACIICX
 `define MAC_VIDCARD
 `endif
@@ -193,6 +202,8 @@ localparam TOBY_SDRAM = 0;
 localparam CONF_STR = {
 `ifdef MACII
 	"MACII;;",
+`elsif MACIIX
+	"MACIIX;;",
 `elsif MACIICX
 	"MACIICX;;",
 `else
@@ -966,7 +977,7 @@ end
 se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mouse), .ps2_out(ps2_mouse_s));
 
 se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .KCLK(KCLK), .IICX(IICX),
-	.CPU020(CPU020), .TOBY_SDRAM(TOBY_SDRAM)) machine
+	.CPU020(CPU020), .IIX(IIX), .TOBY_SDRAM(TOBY_SDRAM)) machine
 (
 	.clk(clk_sys), .clk_k(clk_k), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size),
 	.mem_start(mem_start), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),

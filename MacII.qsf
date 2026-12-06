@@ -88,6 +88,9 @@ set_global_assignment -name VERILOG_MACRO "MACII=1"
 # Define MACIICX instead of MACII to build the Macintosh IIcx (the 68030 with
 # its on-chip PMMU and the IIcx ROM) on the same video-card platform.
 #set_global_assignment -name VERILOG_MACRO "MACIICX=1"
+# Or define MACIIX instead of MACII to build the Macintosh IIx: the IIcx build
+# with the IIx's identity lines (VIA1 PA6, VIA2 PB3 low), menu name MACIIX.
+#set_global_assignment -name VERILOG_MACRO "MACIIX=1"
 # Toby VRAM backed by SDRAM (prototype, 845ae1e); BRAM is the default backend.
 #set_global_assignment -name VERILOG_MACRO "TOBY_SDRAM=1"
 # SE30_PLAN.md 3.8 item 18: the SDRAM read capture is timed at chain zero

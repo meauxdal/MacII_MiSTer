@@ -84,6 +84,7 @@ module se30_machine #(
   parameter ROM_AW      = 16,                // the ROM's longword address bits (16 = 256 KB; 17 = 512 KB, the IIci ROM bench)
   parameter IICX        = 0,                 // the Macintosh IIcx build (plan Section 14): the card in slot $9 for the 1-bit video, its identity lines
   parameter CPU020      = 0,                 // 1: the Macintosh II's 68020 with no 68851 (tg68k.v CPU020)
+  parameter IIX         = 0,                 // 1 (with IICX): the Macintosh IIx's identity lines, VIA1 PA6 and VIA2 PB3 low
   parameter TOBY_SDRAM  = 0
 ) (
   input         clk,
@@ -406,13 +407,17 @@ module se30_machine #(
   // machine does not decode - and with the IIcx's pull-up it polled that
   // empty address forever, before the chime (sim/machine, 2026-12-05).
   // PA4 must stay high as an input: it is OVERLAY (below) out of reset.
-  wire  [7:0] via1_pa_ext = {scc_w_req_n, !CPU020, 6'h3F};
+  // The IIx reads PA6 low as well (MAME maciix: $81).
+  wire  [7:0] via1_pa_ext = {scc_w_req_n, !(CPU020 || IIX), 6'h3F};
   wire  [7:0] via1_pb_ext = {4'b1111, adb_int_n, 2'b11, rtc_d};   // PB3 ADB-INT*, PB0 the clock's data; the rest undriven or outputs
   // the IIcx (plan 14.2 items 2-3): IRQ*1 is slot $9's card; PB3 is open (reads 1), which with PA6's
   // pull-up makes box flag 2.  The Mac II (CPU020, with IICX) has the same lines: its ROM reads no
-  // straps, IRQ*6-1 are its six slots $E-$9 (only $9 filled) and PB3 is the HMMU's mode (below)
+  // straps, IRQ*6-1 are its six slots $E-$9 (only $9 filled) and PB3 is the HMMU's mode (below).
+  // The universal ROM ($97221136) tells its machines apart by {PA6, PB3}: IIx 00, II FDHD 01,
+  // IIcx 11, SE/30 10 (MAME macii.cpp: via_in_a $81 / iicx $C1, iix_via2_in_b $87 / via2_in_b $CF).
+  // The IIx (IIX) is the IIcx build with both low; IRQ*6-1 are its six slots, as on the Mac II
   wire  [7:0] via2_pa_ext = IICX ? {2'b11, 5'b11111, card_irq_n} : {2'b11, irq6_n, 5'b11111};   // RAMSIZ undriven; IRQ*6 the video's latch; IRQ*5-1 the empty PDS
-  wire  [7:0] via2_pb_ext = IICX ? {2'b10, nb_tm, 4'b1111} : 8'b1011_0111;   // PB6 SNDEXT* tied low; PB3 low on the SE/30, open on the IIcx; PB5/PB4 the NuChip's status (the SE/30's empty PDS: high)
+  wire  [7:0] via2_pb_ext = IICX ? {2'b10, nb_tm, !IIX, 3'b111} : 8'b1011_0111;   // PB6 SNDEXT* tied low; PB3 low on the SE/30 and IIx, open on the IIcx; PB5/PB4 the NuChip's status (the SE/30's empty PDS: high)
   wire  [7:0] via1_pa_pin = (via1_pa_oe & via1_pa_out) | (~via1_pa_oe & via1_pa_ext);
   wire  [7:0] via1_pb_pin = (via1_pb_oe & via1_pb_out) | (~via1_pb_oe & via1_pb_ext);
   wire  [7:0] via2_pa_pin = (via2_pa_oe & via2_pa_out) | (~via2_pa_oe & via2_pa_ext);
