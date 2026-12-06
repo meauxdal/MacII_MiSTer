@@ -37,15 +37,21 @@ module  pll_0002(
 `ifdef MACII
 `define SE30_PLL6
 `endif
+`ifdef MACIIX
+`define SE30_PLL6
+`endif
 `ifdef SE30_KCLK
 `define SE30_PLL6
 `endif
 // The video card's dot clock (30.2153 MHz on the 846.0288 MHz VCO): the
-// Macintosh II and the IIcx carry the same card, so both select it.
+// Macintosh II, IIx and IIcx carry the same card, so all select it.
 `ifdef MACIICX
 `define SE30_VIDPLL
 `endif
 `ifdef MACII
+`define SE30_VIDPLL
+`endif
+`ifdef MACIIX
 `define SE30_VIDPLL
 `endif
 `ifdef SE30_PLL6
