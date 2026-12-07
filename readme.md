@@ -44,11 +44,11 @@ index `N << 6`.
 
 | Target and MiSTer folder | `boot0.rom` System | `boot1.rom` Built-in video | `boot2.rom` ADB | `boot3.rom` NuBus video |
 | --- | --- | --- | --- | --- |
-| `macii` / `MACII` | `9779d2c4.rom` (Rev B, `macii`) | Unused | 342S0440-B | Toby |
+| `macii` / `MACII` | `97221136.rom` (II FDHD, `mac2fdhd`) or `9779d2c4.rom` (original II, Rev B, `macii`) | Unused | 342S0440-B | Toby |
 | `maciicx` / `MACIICX` | `97221136.rom` (`mac2fdhd` parent or standalone `maciicx`) | Unused | 342S0440-B | Toby |
 | `macse30` / `MACSE30` | `97221136.rom` (`mac2fdhd` parent or standalone `macse30`) | `se30vrom.uk6` from `macse30` | 342S0440-B | Unused |
 
-The `MACII` core also runs as a **Mac II FDHD**, Apple's upgrade of the same board to the SWIM and the universal ROM. Put `97221136.rom` (the IIcx's `boot0.rom`, any name ending in `.rom`) in `games/MACII` and pick it under **System ROM (II FDHD)** in the OSD. The core restarts on it, reads 1.44 MB floppies, and loads the same file at every start until you clear the entry (Backspace in the file browser), which goes back to `boot0.rom`, the Rev B ROM. Both share the folder's PRAM. Memory stays 8 MB: with the HMMU and no 68851 the machine addresses 24 bits.
+The `MACII` core runs as either Mac II, depending on the system ROM. The universal ROM `97221136.rom` (the same file as the IIx and IIcx) makes it a **Mac II FDHD**, Apple's upgrade of the same board, which reads 1.44 MB floppies; it is the better everyday choice. The Rev B ROM `9779d2c4.rom` makes it the original Mac II, 800K floppies only. Whichever is `boot0.rom` loads at every start; **Advanced > Load ROM** in the OSD runs another `.rom` until the core is reloaded. Both share the folder's PRAM. Memory stays 8 MB with either ROM: the universal ROM can size larger SIMMs, but with the Mac II's HMMU and no 68851 the machine addresses 24 bits.
 
 ADB is `342s0440-b.bin` from `adbmodem`. Toby is `342-0008-a.bin`
 from `nb_m2vc`. Both are used byte for byte as dumped. Older Mac II

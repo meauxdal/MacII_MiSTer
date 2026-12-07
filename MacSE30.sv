@@ -186,7 +186,7 @@ localparam IICX = 0;
 // the HMMU's mode (se30_machine.v).  Its own menu name, MACII (games/MACII,
 // its own PRAM), and 8 MB only: the Rev B ROM sizes 1 Mbit SIMMs, not the
 // 4 Mbit ones of the 16 MB and larger options (MAME macii, m_is_original_ii).
-// The II FDHD (the universal ROM, loaded from the OSD below) stays at 8 MB
+// The II FDHD (the universal ROM as boot0.rom or from Load ROM) stays at 8 MB
 // as well: it can size the larger SIMMs, but with the HMMU and no 68851
 // the machine addresses 24 bits, 8 MB of RAM.
 `ifdef MACII
@@ -213,20 +213,6 @@ localparam CONF_STR = {
 	"MACSE30;;",
 `endif
 	"-;",
-`ifdef MACII
-	// The Mac II FDHD: the same board with the universal ROM ($97221136),
-	// as Apple's FDHD upgrade kit.  FC0 loads it into boot0's slot (index
-	// 0: ext 0, file 0) and Main remembers it, sending it in place of
-	// boot0.rom at every core start (user_io.cpp); clearing the entry
-	// (Backspace in the browser) goes back to boot0.rom, the Rev B ROM.
-	// Nothing else changes: the machine's {VIA1 PA6, VIA2 PB3} read 0, 1,
-	// the universal ROM's II FDHD (se30_machine.v), and the SWIM is
-	// already here, so that ROM switches it to ISM mode for 1.44 MB disks.
-	// Only ROM is accepted: a second extension would arrive at index $40,
-	// boot1's slot.
-	"FC0,ROM,System ROM (II FDHD);",
-	"-;",
-`endif
 	"S6,DSKIMGMO*,Mount Internal Floppy;",
 `ifdef SE30_EXT_DRIVE
 	"S8,DSKIMGMO*,Mount External Floppy;",
@@ -251,6 +237,16 @@ localparam CONF_STR = {
 `ifdef MAC_VIDCARD
 	"O[5],Power switch,Normal,Locked on;",
 `endif
+	"-;",
+	// Advanced, as MacLC's: Load ROM sends a system ROM once, until the core
+	// reloads, into boot0's slot (index 0: ext 0, file 0) - only ROM, as a
+	// second extension would arrive at $40, boot1's.  On the Mac II the
+	// universal ROM ($97221136) makes it Apple's II FDHD: its {VIA1 PA6,
+	// VIA2 PB3} read 0, 1 (se30_machine.v) and the SWIM is already here; the
+	// Rev B ROM the original II.  Either can simply be boot0.rom.
+	"P1,Advanced;",
+	"P1-;",
+	"P1F0,ROM,Load ROM;",
 	"-;",
 	"R[0],Reset & Apply Memory;",
 	"R[3],Wipe PRAM (erases settings!);",
