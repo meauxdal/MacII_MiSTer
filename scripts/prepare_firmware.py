@@ -17,7 +17,10 @@ HIRES = ("341-0660.bin", 0x2000, "37c59f38ae34021d0cb86c2e76a598b7e6077c0d")
 MDC824 = ("3410868.bin", 0x8000, "4d3c0632711b7b31c8e0c5cfdd7ec1904f178336")
 
 TARGETS = {
-    "macii": {"boot0.rom": MACII, "boot2.rom": ADB, "boot3.rom": TOBY},
+    # The MACII core defaults to the II FDHD (universal ROM); macii-revb gives
+    # the original Mac II's Rev B ROM instead.
+    "macii": {"boot0.rom": MAC030, "boot2.rom": ADB, "boot3.rom": TOBY},
+    "macii-revb": {"boot0.rom": MACII, "boot2.rom": ADB, "boot3.rom": TOBY},
     "maciicx": {"boot0.rom": MAC030, "boot2.rom": ADB, "boot3.rom": TOBY},
     "macse30": {"boot0.rom": MAC030, "boot1.rom": SE30_VIDEO, "boot2.rom": ADB},
     "legacy": {"boot0.rom": MACII, "341-0660.bin": HIRES, "3410868.bin": MDC824},

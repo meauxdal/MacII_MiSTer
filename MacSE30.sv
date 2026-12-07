@@ -178,17 +178,18 @@ localparam IICX = 0;
 `endif
 
 // The Macintosh II build: MACII makes the CPU a 68020 with
-// no 68851 (tg68k.v CPU020) behind the Mac II's HMMU, and boot0.rom the
-// Mac II's 256 KB ROM (Rev B, checksum $9779D2C4, reset PC $4080002A: the
-// same size and entry as the IIcx's, so the download and GLUE's ROM decode
-// stay).  That ROM is the Mac II's alone and reads no identity straps; the
-// IIcx's VIA lines are the Mac II's except VIA2 PB3, which it drives as
-// the HMMU's mode (se30_machine.v).  Its own menu name, MACII (games/MACII,
-// its own PRAM), and 8 MB only: the Rev B ROM sizes 1 Mbit SIMMs, not the
-// 4 Mbit ones of the 16 MB and larger options (MAME macii, m_is_original_ii).
-// The II FDHD (the universal ROM as boot0.rom or from Load ROM) stays at 8 MB
-// as well: it can size the larger SIMMs, but with the HMMU and no 68851
-// the machine addresses 24 bits, 8 MB of RAM.
+// no 68851 (tg68k.v CPU020) behind the Mac II's HMMU.  By default boot0.rom
+// is the universal ROM ($97221136), which makes it the II FDHD; the original
+// II's 256 KB ROM (Rev B, checksum $9779D2C4, reset PC $4080002A: the same
+// size and entry as the IIcx's, so the download and GLUE's ROM decode stay)
+// can be boot0.rom instead or come from Load ROM.  Rev B is the Mac II's
+// alone and reads no identity straps; the IIcx's VIA lines are the Mac II's
+// except VIA2 PB3, which it drives as the HMMU's mode (se30_machine.v).  Its
+// own menu name, MACII (games/MACII, its own PRAM), and 8 MB only: Rev B
+// sizes 1 Mbit SIMMs, not the 4 Mbit ones of the 16 MB and larger options
+// (MAME macii, m_is_original_ii).  The universal ROM can size the larger
+// SIMMs, but with the HMMU and no 68851 the machine addresses 24 bits, 8 MB
+// of RAM.
 `ifdef MACII
 localparam CPU020 = 1;
 `else
@@ -238,15 +239,17 @@ localparam CONF_STR = {
 	"O[5],Power switch,Normal,Locked on;",
 `endif
 	"-;",
-	// Advanced, as MacLC's: Load ROM sends a system ROM once, until the core
-	// reloads, into boot0's slot (index 0: ext 0, file 0) - only ROM, as a
-	// second extension would arrive at $40, boot1's.  On the Mac II the
-	// universal ROM ($97221136) makes it Apple's II FDHD: its {VIA1 PA6,
-	// VIA2 PB3} read 0, 1 (se30_machine.v) and the SWIM is already here; the
-	// Rev B ROM the original II.  Either can simply be boot0.rom.
+	// Advanced: Load ROM sends a system ROM into boot0's slot (index 0: ext
+	// 0, file 0) - only ROM, as a second extension would arrive at $40,
+	// boot1's.  FC remembers the file (<core>.f0) and Main loads it at every
+	// start in place of boot0.rom (user_io.cpp, boot0_loaded), so the choice
+	// sticks; with none made, boot0.rom loads.  On the Mac II the universal
+	// ROM ($97221136) makes it Apple's II FDHD: its {VIA1 PA6, VIA2 PB3} read
+	// 0, 1 (se30_machine.v) and the SWIM is already here; the Rev B ROM the
+	// original II.
 	"P1,Advanced;",
 	"P1-;",
-	"P1F0,ROM,Load ROM;",
+	"P1FC0,ROM,Load ROM;",
 	"-;",
 	"R[0],Reset & Apply Memory;",
 	"R[3],Wipe PRAM (erases settings!);",
