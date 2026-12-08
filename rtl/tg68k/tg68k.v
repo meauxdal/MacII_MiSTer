@@ -145,6 +145,7 @@ module tg68k #(
   input   [2:0] ipl_n,
   input         cdis,                  // CDIS* asserted (VIA2 PB0 low): the caches disabled
   input         hmmu_24,               // CPU020: the Mac II HMMU's 24-bit mode (VIA2 PB3 low), below
+  input         mmu851,                // CPU020: a 68851 in the HMMU's socket (the kernel's PMMU851), below
   input   [1:0] coff,                  // {instruction cache off, data cache off}: the JTAG experiment (KNOWN ISSUES 20)
   input         pace_en,               // hold each instruction to the 68030's time (plan 1.17.5); low: unpaced
   input         post_en,               // the write pending buffer (plan 1.17.7); low: every write waited for
@@ -226,9 +227,12 @@ module tg68k #(
   // 68851 would, so everything here (the posted writes' RAM test, the bus)
   // sees the physical address; the caches keep the logical one.  CPU space
   // (FC 7: the FPU, interrupt acknowledges) is not translated.
+  //
+  // A 68851 takes the HMMU's place (mmu851, held steady from reset): the
+  // kernel's PMMU then translates, and the HMMU passes every address through.
   reg         kk_h24 = 1'b0;
   always @(posedge clk_k) kk_h24 <= hmmu_24;
-  wire        k_h24 = (CPU020 != 0) && (KCLK ? kk_h24 : hmmu_24) && (k_fc != 3'd7);
+  wire        k_h24 = (CPU020 != 0) && !mmu851 && (KCLK ? kk_h24 : hmmu_24) && (k_fc != 3'd7);
   hmmu hmmu (.addr_in(k_addr_pm), .active(k_h24), .addr_out(k_addr));
 
   TG68KdotC_Kernel #(
@@ -236,7 +240,7 @@ module tg68k #(
     .BitField(2), .BarrelShifter(2), .MUL_Hardware(1), .CPU020(CPU020), .DATA_WIDTH(32)
   ) kernel (
     .clk(k_clk), .nReset(reset_n), .clkena_in(k_clkena_in), .beat_valid(k_beat_valid),
-    .data_in(k_din), .dsack(k_dsack), .IPL(k_ipl), .IPL_autovector(1'b1), .berr(k_berr), .CPU(2'b10),
+    .data_in(k_din), .dsack(k_dsack), .IPL(k_ipl), .IPL_autovector(1'b1), .berr(k_berr), .CPU(2'b10), .PMMU851(mmu851),
     .addr_out(k_addr_pm), .addr_log_out(k_addr_log), .data_write(k_dout), .siz(k_siz), .nWr(k_nwr),
     .CACR_out(k_cacr), .cache_op_addr(k_cache_op_addr), .pmmu_cache_inhibit(k_ci), .rmc_out(k_rmc), .wronly_rd_out(k_wronly), .dib_sub_out(k_dibsub),
     .busstate(k_busstate), .FC(k_fc), .nResetOut(k_nreset_out), .clr_berr(k_clr_berr), .cp_berr_ack(k_cp_berr_ack),

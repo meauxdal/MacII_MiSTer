@@ -4,7 +4,9 @@ use std.textio.all;
 entity tb is generic (C020 : integer := 0;
   PROG : string := "program.hex";   -- gen.py or gen_cmpbcc.py's image
   WS : integer := 0;                 -- wait clocks (clkena_in low) per bus access
-  P16 : integer := 0);               -- 1: $3800-$38FF is a 16-bit port (DSACK "01")
+  P16 : integer := 0;                -- 1: $3800-$38FF is a 16-bit port (DSACK "01")
+  M851 : integer := 0;               -- 1: a 68851 fitted (the kernel's PMMU851; gen851.py)
+  TRACE : integer := 0);             -- >0: print the first TRACE bus beats (address, state, R/W, data)
 end;
 architecture a of tb is
   signal clk : std_logic := '0';
@@ -16,13 +18,15 @@ architecture a of tb is
   signal done : boolean := false;
   signal clkena : std_logic := '1';
   signal dsack : std_logic_vector(1 downto 0) := "00";
+  signal pmmu851 : std_logic;
 begin
   clk <= not clk after 5 ns when not done;
+  pmmu851 <= '1' when M851 = 1 else '0';
   dut : entity work.TG68KdotC_Kernel
     generic map (SR_Read => 2, VBR_Stackframe => 2, extAddr_Mode => 2, MUL_Mode => 2, DIV_Mode => 2,
                  BitField => 2, BarrelShifter => 2, MUL_Hardware => 1, CPU020 => C020, DATA_WIDTH => 32)
     port map (clk => clk, nReset => nReset, clkena_in => clkena, beat_valid => '1', data_in => data_in,
-              dsack => dsack, IPL => "111", IPL_autovector => '1', berr => berr, CPU => "10",
+              dsack => dsack, IPL => "111", IPL_autovector => '1', berr => berr, CPU => "10", PMMU851 => pmmu851,
               pmmu_walker_ack => '0', pmmu_walker_data => (others => '0'), pmmu_walker_berr => '0',
               addr_out => addr_out, data_write => data_write, siz => siz, nWr => nWr,
               busstate => busstate, FC => FC);
@@ -56,6 +60,12 @@ begin
         if to_integer(unsigned(addr_out(1 downto 0))) + sn > 3 then mem(a+1)(7 downto 0) := data_write(7 downto 0); end if;
         if addr_out = x"00003FFC" and tail < 0 then tail := 20; end if;
       end if;
+      if TRACE > 0 and n < TRACE and busstate /= "01" and clkena = '1' then
+        write(l, string'("beat ")); hwrite(l, addr_out); write(l, string'(" st="));
+        write(l, to_integer(unsigned(busstate))); write(l, string'(" wr="));
+        write(l, std_logic'image(nWr)); write(l, string'(" fc=")); write(l, to_integer(unsigned(FC)));
+        write(l, string'(" d=")); hwrite(l, data_write); writeline(output, l);
+      end if;
       if busstate /= "01" and wc < WS then clkena <= '0'; wc := wc + 1;
       else clkena <= '1'; wc := 0; end if;
       a := to_integer(unsigned(addr_out(16 downto 2))) * 2;
@@ -72,6 +82,7 @@ begin
     pr("marker", 16#3FFC#); pr("Fline_super", 16#3000#); pr("CACR", 16#3004#);
     pr("Fline_total", 16#3008#); pr("priv", 16#300C#);
     pr("cmpA", 16#3010#); pr("cmpB", 16#3014#);
+    for k in 0 to 14 loop pr("m" & integer'image(k), 16#3200# + 4 * k); end loop;
     done <= true; wait;
   end process;
 end;

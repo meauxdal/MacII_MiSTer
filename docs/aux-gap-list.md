@@ -69,7 +69,7 @@ So step 2 is a small delta on the 030 PMMU, all gated by the "68851" option unde
 
 0. **A/UX on the IIx (no RTL).** `MacIIx.qpf` A00 already boots 7.5.3 and NetBSD; A/UX there checks NuBus, SCSI, VIA2 and video on the II-family board with the proven 030 before the 020 is in the picture. Needs media (below).
 1. **Trace A/UX on Snow's Mac II with a 68851** (no RTL): log every CpID 0 opcode and PMMU register A/UX and the ROM use, and how the ROM sets MMUType. This fixes the 68851 scope. Done 2026-12-07: see "68851 scope" above (MMUType's value still open).
-2. **68851 under `CPU020`** as an OSD option, with a `sim/cpu020` bench for each instruction and register from step 1, plus an MMU fault/restart bench on the 020.
+2. **68851 under `CPU020`** as an OSD option, with a `sim/cpu020` bench for each instruction and register from step 1, plus an MMU fault/restart bench on the 020. RTL in, 2026-12-07, not yet built: OSD "MMU: AMU / 68851" (status bit 12, applied at reset) drives the kernel's `PMMU851` and turns the HMMU off (`tg68k.v`). The kernel takes the delta above; `sim/cpu020/gen851.py` checks every traced form (TC from D0, #imm; TC to A1, D2; CRP through (A2)+, (A7)+, (A3), -(A5); PFLUSHA, PFLUSHS both modes, PFLUSH <ea>, PFLUSHR; PSR) and the F-lines (TT0, PScc, Dn to CRP), with 0, 1 and 3 wait states. Limits: #imm only for TC, PFLUSHR only (An), no PC-relative sources, no FC3. Still to do: the fault/restart bench (the kernel's table walker isn't in this bench), and the hardware run.
 3. **RAM above 8 MB** with the 68851 and the universal ROM.
 4. **68881 identity** in `se30_fpu.v`.
 5. **A/UX on the II with the 68851**: every crash is a 020 or chipset bug, fixed with a bench and recorded for the MacLC port.

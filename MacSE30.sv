@@ -234,6 +234,11 @@ localparam CONF_STR = {
 	"h1O[11:10],Memory,8 MB,16 MB,32 MB;",
 	"h2O[11:10],Memory,8 MB,16 MB,32 MB,64 MB;",
 `endif
+`ifdef MACII
+	// The MMU in the Mac II's socket: the AMU (the HMMU, 24-bit mapping) or
+	// a 68851 (the kernel's PMMU, which A/UX needs).  Applied at reset.
+	"O[12],MMU,AMU,68851;",
+`endif
 	"O[7:6],Mouse speed,Normal,/2,/4,/8;",
 `ifdef MAC_VIDCARD
 	"O[5],Power switch,Normal,Locked on;",
@@ -506,6 +511,9 @@ assign      menumask = {13'd0, mem_max == 2'd3, mem_max == 2'd2, mem_max == 2'd1
 reg   [1:0] ram_size = 0;
 always @(posedge clk_sys) if (!machine_reset_n) ram_size <= CPU020 ? 2'd0 :   // the Mac II: 8 MB (above)
                                                            (status[11:10] > mem_max) ? mem_max : status[11:10];
+// The Mac II's MMU option (O[12]), held from reset like the memory size
+reg         mmu851 = 0;
+always @(posedge clk_sys) if (!machine_reset_n) mmu851 <= CPU020 && status[12];
 
 ///////////////////////   PERSISTENT PRAM   //////////////////////
 // The RTC's 256 bytes in one sector of the PRAM image, Main's SC2 (plan
@@ -995,7 +1003,7 @@ se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mo
 se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .KCLK(KCLK), .IICX(IICX),
 	.CPU020(CPU020), .IIX(IIX), .TOBY_SDRAM(TOBY_SDRAM)) machine
 (
-	.clk(clk_sys), .clk_k(clk_k), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size),
+	.clk(clk_sys), .clk_k(clk_k), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size), .mmu851(mmu851),
 	.mem_start(mem_start), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
 	.mem_be(mem_be), .mem_wdata(mem_wdata), .mem_rdata(mem_rdata), .mem_ack(mem_ack),
 	.declrom_we(declrom_we), .declrom_waddr(declrom_waddr), .declrom_wdata(declrom_wdata),

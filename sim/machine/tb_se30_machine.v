@@ -141,7 +141,7 @@ module tb_se30_machine;
   se30_machine #(.DECLROM_HEX("declrom.hex"), .FPU_UCODE("../../rtl/fpu/ucode/"), .IICX(IICX), .CPU020(CPU020)) machine (
     .moof_cells(18'd0), .moof_period(23'd0),
     .moof2_cells(18'd0), .moof2_period(23'd0),
-    .dbg_coff(2'b00),
+    .dbg_coff(2'b00), .mmu851(1'b0),
     .clk_k(clk_sys), .clk_mem(clk_mem), .scan_reset_n(1'b0),
     .sc_req(), .sc_urgent(), .sc_addr(), .sc_take(1'b0), .sc_valid(1'b0), .sc_data(32'd0),
     .clk(clk_sys), .phi1(phi1), .phi2(phi2), .reset_n(reset_n), .ram_size(RAM_SIZE[1:0]),
