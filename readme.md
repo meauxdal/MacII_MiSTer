@@ -2,12 +2,7 @@
 
 ## Build and firmware
 
-The Quartus project is `MacII.qpf`. Its configuration in `MacII.qsf`
-selects the Macintosh II (`MACII`); defining `MACIICX` instead builds the
-Macintosh IIcx on the same video-card platform. The core loads Apple
-firmware through MiSTer Main at startup, so building the RBF requires no
-Apple ROM files. The synthesized FPU uses the project's checked-in
-microcode.
+The Quartus project is `MacII.qpf`. Its configuration in `MacII.qsf` selects the Macintosh II (`MACII`); defining `MACIICX` instead builds the Macintosh IIcx on the same video-card platform. `MacIIx.qpf` builds the Macintosh IIx (`MACIIX`). The build options are listed at the top of `MacII.sv`. The core loads Apple firmware through MiSTer Main at startup, so building the RBF requires no Apple ROM files. The synthesized FPU uses the project's checked-in microcode.
 
 ### Toby SDRAM prototype
 
@@ -57,16 +52,12 @@ installations should move any existing `boot1.rom` and `boot2.rom`
 aside before copying the generated files, since those names used to
 hold NuBus card dumps.
 
-The older Verilator harness and NuBus modules use a separate output
-directory. To generate their Rev B system ROM, optional fast-boot patch,
-and High Resolution and 8*24 declaration ROM images:
+The `legacy` target writes the Rev B system ROM with an optional fast-boot patch and the High Resolution and 8*24 card declaration ROMs, for porting those two cards (the old NuBus modules that used them were removed on 2026-12-08 and are in the history at `234a0ed`):
 
 ```sh
 python scripts/prepare_firmware.py legacy macii.zip nb_m2hr.zip nb_mdc824.zip
 ```
 
-The legacy harness reads from `../firmware/legacy/` when run from
-`verilator/`.
-
-- Initially forked from [MacPlus](https://github.com/MiSTer-devel/MacPlus_MiSTer)
+- Built on Daniel Baum's SE/30 and IIcx core (the `se30_*` machine, the TG68K 68030 kernel and its changelog in `TG68K_030_changelog.md`)
+- The first version of this repository was forked from [MacPlus](https://github.com/MiSTer-devel/MacPlus_MiSTer); that tree was removed on 2026-12-08
 - [snow](https://github.com/twvd/snow) emulator used as reference

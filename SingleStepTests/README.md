@@ -1,60 +1,25 @@
 # SingleStepTests benches
 
-Per-instruction verification benches for the computational cores in
-this repo, modeled on the
-[iigs_simulation/SingleStepTests](https://github.com/SingleStepTests/65816)
-pattern.
+Per-instruction test corpora for the 68020 and 68881, captured from MAME and from a real Macintosh II, with the generators that make them and the benches that run them on a real Mac. Modeled on the [SingleStepTests](https://github.com/SingleStepTests/65816) pattern.
+
+The Verilator benches that ran these corpora against the old Plus-lineage core (`tg68k/`, the `cpu_fpu/` harness, `fpu/`, all bound to the Verilog conversions of TG68K and the `mc68881` fpu_lite) were removed with that core on 2026-12-08; they are in the history at `234a0ed`. The current core's CPU benches are GHDL ones in `sim/cpu020`.
 
 ## Layout
 
-| Dir | What it tests | Status |
-|---|---|---|
-| `tg68k/` | Raw `TG68KdotC_Kernel` (68020 mode) via per-cycle bus driver | 711/718 against MAME oracle |
-| `cpu_fpu/` | Integrated `tg68k` + `mc68881_top` end-to-end via JSONL corpus | HW: 1319/1320 on a real Mac II (see below); Verilator number predates the 2026-06-05 corpus fixes |
-| `fpu/` | Standalone `mc68881_top` (verilog `fpu_lite` build) via coprocessor CIR | scaffold; smoke only |
-| `gen/` | Test corpus generators (Musashi + MAME) + Mac OS hardware bench + diff tool | 696-test CPU corpus, 1328-test FPU corpus |
-| `results/` | Committed JSON / markdown snapshots for tracking accuracy over time | |
+| Dir | What it holds |
+|---|---|
+| `cpu_fpu/` | The CPU + FPU corpora (JSON): baseline, front-loaded full corpus, FSAVE/FRESTORE, F-line trap and misaligned-long regressions. HW: 1319/1320 on a real Mac II (below) |
+| `gen/` | Corpus generators (Musashi + MAME), the Mac OS hardware bench sources and the diff tool: 696-test CPU corpus, 1328-test FPU corpus |
+| `macos_bench/` | The Mac OS applications that run the corpora on a real Mac |
+| `preboot/` | Bare-metal boot-block benches (supervisor CPU/FPU, disk I/O, keyboard, disk copy) that run before the Mac OS loads |
+| `results/` | Committed JSON / markdown snapshots for tracking accuracy over time |
 
-## Quick start: run the simulator benches
-
-Each verilator bench is a self-contained build. From the bench's
-directory:
-
-```
-make
-./obj_dir/V<bench> <corpus.json>
-```
-
-### CPU bench (`tg68k/`)
-
-696 user-mode + 22 privileged instruction tests captured from MAME's
-`maciihmu` driver as the oracle. The corpus is vendored in
-`results/cpu/mame_baseline_2026-05-16.json`.
-
-```
-cd SingleStepTests/tg68k
-make
-./obj_dir/Vtg68k_tests ../results/cpu/mame_baseline_2026-05-16.json
-```
-
-Expected: **711 passed, 7 failed, 0 skipped**. The 7 failures are
-documented TG68K bugs — see [test-blockers.md](test-blockers.md). The
-verilator bench runs in supervisor mode so privileged tests work; the
-only tests it skips are those flagged `hw_unsafe` (none yet exist).
-
-### Integrated CPU + FPU bench (`cpu_fpu/`)
+### CPU + FPU corpus (`cpu_fpu/`)
 
 The FPU corpus is a different schema (`program`/`result_reg`/`expected`)
 rather than the CPU schema. Snapshot of the baseline corpus lives in
 `cpu_fpu/fpu_corpus_baseline.json`; you can also regenerate live with
 `make -C ../gen gen_fpu && ../gen/gen_fpu /tmp/fpu_corpus.json`.
-
-```
-cd SingleStepTests/cpu_fpu
-make
-./obj_dir/Vcpu_fpu_tests fpu_corpus_baseline.json   # math baseline only
-./obj_dir/Vcpu_fpu_tests cpu_fpu_full_corpus.json   # FSAVE/FRESTORE FIRST, then baseline
-```
 
 `cpu_fpu_full_corpus.json` is the **front-loaded full corpus**: the 8
 FSAVE/FRESTORE tests run as rows 1–8, then the 1328 math tests. Rebuild
@@ -173,25 +138,13 @@ also run on real hardware through the supervisor CPU/FPU bench
 (`preboot/supervisor_bench/`), which is where the actual FPGA wedge
 shows up.
 
-### FPU-only bench (`fpu/`)
-
-Standalone scaffold for the `fpu_lite` Verilog build of `mc68881_top` —
-runs the FPU in isolation without a CPU. Useful for diagnostics; not
-currently driven by a JSONL corpus.
-
-```
-cd SingleStepTests/fpu
-make
-./obj_dir/Vfpu_tests
-```
-
 ## Test categories and what they cover
 
 The 718-test CPU corpus is built from `gen/mame_cpu_capture.lua`. Each
 entry in `gen/cpu_tests.h` carries metadata flags that control which
 environments run it:
 
-| Flag | Verilator bench | MAME (supervisor) | Mac OS bench |
+| Flag | Simulator bench | MAME (supervisor) | Mac OS bench |
 |---|---|---|---|
 | (none) | runs | runs | runs |
 | `privileged` | runs | runs | **skips** (Mac app is user-mode → traps) |
@@ -306,8 +259,6 @@ privileged ones — that's our authoritative cross-check for those.
 - **[gen/README.md](gen/README.md)** — FPU oracle pipeline, the Mac OS
   bench in detail, hardware-vs-MAME divergence categories, diff tool
   output formats
-- **[test-blockers.md](test-blockers.md)** — confirmed bugs to fix and
-  what's blocking further progress
 - **[results/cpu/](results/cpu/)** — historical CPU bench result
   snapshots
 - **[results/fpu/](results/fpu/)** — historical FPU bench result
