@@ -1,10 +1,12 @@
 //============================================================================
-//  Macintosh SE/30 for MiSTer
+//  Macintosh II for MiSTer
 //
-//  The framework shell (SE30_PLAN.md 3.5): the PLL, hps_io, the reset, the
-//  two ROM downloads and the SDRAM controller around rtl/se30_machine.v,
-//  which is the logic board.  Written from Template_MiSTer's emu shell;
-//  the reset and download rules are MacLC_MiSTer's lessons, re-implemented.
+//  The emu shell: the PLL, hps_io, the reset, the ROM downloads, the floppy
+//  image chain and the SDRAM controller around rtl/se30_machine.v, the
+//  logic board.  The board is Daniel Baum's SE/30 machine (MacSE30_MiSTer)
+//  with its NuBus video-card platform; this core builds it as a Macintosh
+//  II, IIx or IIcx.  Written from Template_MiSTer's emu shell; the reset
+//  and download rules follow MacLC_MiSTer.
 //
 //  Copyright (C) 2026 Daniel Baum
 //
@@ -44,15 +46,14 @@ assign HDMI_FREEZE = 0;
 assign HDMI_BLACKOUT = 0;
 assign HDMI_BOB_DEINT = 0;
 
-// silent until the ASC section
-// the ASC (plan 11.3): signed PCM, left FIFO A / voices 0+1, right B / 2+3
+// the ASC: signed PCM, left FIFO A / voices 0+1, right B / 2+3
 wire [15:0] asc_audio_l, asc_audio_r;
 assign AUDIO_S = 1;
 assign AUDIO_L = asc_audio_l;
 assign AUDIO_R = asc_audio_r;
 assign AUDIO_MIX = 0;
 
-// LED_DISK: the internal drive's motor, under THE MACHINE
+// LED_DISK: either drive's motor, under THE MACHINE
 assign LED_POWER = 0;
 assign LED_USER  = ioctl_download;
 assign BUTTONS   = 0;
@@ -61,146 +62,100 @@ assign BUTTONS   = 0;
 
 `include "build_id.v"
 
-// The external floppy drive (plan 5.14) is a build option (plan 10.4 item
-// 3, compile 37): define SE30_EXT_DRIVE for the second FDHD on the DB-19,
-// its OSD mount, its image loader and track encoder.  Without it the
-// machine has the internal drive alone, as Daniel's LC core does, and the
-// logic goes to the features still to build.  The benches (sim/machine,
-// sim/gcrread) instantiate se30_machine with EXT_DRIVE = 1 regardless.
-// `define SE30_EXT_DRIVE
-`ifdef SE30_EXT_DRIVE
-localparam EXT_DRIVE = 1;
-`else
-localparam EXT_DRIVE = 0;
-`endif
+///////////////////////   BUILD OPTIONS   ////////////////////////
+// Each is a VERILOG_MACRO in the qsf.  The machine, exactly one of:
+//   MACII             the Macintosh II: a 68020 behind the HMMU, or a 68851
+//                     (OSD "MMU"); 8 MB.  boot0.rom is the universal ROM
+//                     ($97221136, the II FDHD) or the original II's Rev B
+//                     ($9779D2C4), which sizes only 1 Mbit SIMMs.
+//   MACIIX            the Macintosh IIx: the 68030, the universal ROM, its
+//                     own identity lines (VIA1 PA6, VIA2 PB3 low).
+//   MACIICX           the Macintosh IIcx: the 68030 and the IIcx ROM.
+// All three carry the Macintosh II Video Card (Toby) in NuBus slot $9,
+// with its declaration ROM as boot3.rom, and the IIcx's soft power.
+//
+// Features:
+//   SE30_EXT_DRIVE    the external FDHD on the DB-19, its mount and chain
+//   SE30_NO_FLOPPY    no internal-drive image chain (the drive stays, empty)
+//   SE30_NO_CDROM     no AppleCD SC at SCSI ID 3 (hps_io slot 4)
+//   TOBY_SDRAM        MACII only: Toby's VRAM in SDRAM, not block RAM
+//
+// Debug builds (JTAG probes, scripts/read_probes.tcl):
+//   USE_DBG_PROBES    the probe deck and the JTAG memory peek and poke
+//   SE30_PERF_PROBES  PSCT, PFPU, PPRF: disk and FPU timing counters
+//   SE30_PBER         the last four bus-error exceptions (~1,400 ALMs)
+//   SE30_BTRACE       the bus-error trace (~4 M10K)
+//   SE30_LEAN_PROBES  only PBLD, the peek and poke and the opt-in groups
+//   SE30_LEAN_CPU     with LEAN_PROBES: also PIFA, PLAS, PSTA, PEXC, PTRP,
+//                     PFLN
+//   SE30_RTRACE       the format $A replay trace (8 M10K; with LEAN_PROBES,
+//                     without BTRACE)
+//   SE30_JTRACE       the jump-to-low-memory trace (10 M10K; with
+//                     LEAN_PROBES)
+//   SE30_CARD_PROBE   the video card's PCRD, PCRT and PCRW, without the deck
 
-// The measurement probes PSCT (the Disk figure, plan 10.4 item 3), PFPU and
-// PPRF (the Math figure, item 4) are a build option: define
-// SE30_PERF_PROBES to build them and their counters.  Their questions are
-// answered, so they are left out and their logic goes to the features
-// still to build; define this again if Disk or Math needs another look.
-// The rest of the deck (USE_DBG_PROBES in MacSE30.qsf) is unaffected.
-// `define SE30_PERF_PROBES
-`ifdef SE30_PERF_PROBES
-localparam PERF_PROBES = 1;
-`else
-localparam PERF_PROBES = 0;
-`endif
-
-// PBER, the probe of the last four bus-error exceptions (KNOWN ISSUES 8;
-// about 1,405 ALMs), is a build option too: define SE30_PBER for it (with
-// USE_DBG_PROBES).  Off by default (Daniel, 2026-10-07); a debug build that
-// needs it can leave other probes out to make room.
-// `define SE30_PBER
-`ifdef SE30_PBER
-localparam PBER = 1;
-`else
-localparam PBER = 0;
-`endif
-// The bus-error trace (KNOWN ISSUES 20; dbg_probes.sv's g_btrace, about 4
-// M10K and little logic) is a build option: define SE30_BTRACE in the qsf
-// for a debug build, as SE30_CARD_PROBE is.
-`ifdef SE30_BTRACE
-localparam BTRACE = 1;
-`else
-localparam BTRACE = 0;
-`endif
-// A lean probe deck (2026-10-14, KNOWN ISSUES 20): define SE30_LEAN_PROBES in
-// the qsf to keep only PBLD, the peek/poke and the opt-in groups, freeing
-// room for a debug build on a full device.
-`ifdef SE30_LEAN_PROBES
-localparam LEAN = 1;
-`else
-localparam LEAN = 0;
-`endif
-// The format $A replay trace (KNOWN ISSUES 20, 2026-10-15; dbg_rtrace.v, 8
-// M10K and a few hundred ALMs): define SE30_RTRACE in the qsf for a debug
-// build, with SE30_LEAN_PROBES and without SE30_BTRACE to stay in the device.
-`ifdef SE30_RTRACE
-localparam RTRACE = 1;
-`else
-localparam RTRACE = 0;
-`endif
-// The jump-to-low-memory trace (KNOWN ISSUES 22, 2026-10-16; dbg_jtrace.v, 10
-// M10K): define SE30_JTRACE in the qsf for a debug build, with
-// SE30_LEAN_PROBES.
-`ifdef SE30_JTRACE
-localparam JTRACE = 1;
-`else
-localparam JTRACE = 0;
-`endif
-// The CPU's probes in a lean deck (2026-10-15): define SE30_LEAN_CPU with
-// SE30_LEAN_PROBES to keep PIFA, PLAS, PSTA, PEXC, PTRP and PFLN.
-`ifdef SE30_LEAN_CPU
-localparam LEAN_CPU = 1;
-`else
-localparam LEAN_CPU = 0;
-`endif
-
-// The CD-ROM (plan Section 12): an AppleCD SC at SCSI ID 3 on hps_io slot
-// 4, data only (no CD audio, so no CUE/BIN/CHD: flat ISO and Toast images,
-// which Main serves on its generic path).  Define SE30_NO_CDROM to build
-// without it.  Toast is the first thing to drop if the logic runs short
-// (Daniel, 2026-10-06) - it costs only the OSD's extension list.
-// `define SE30_NO_CDROM
-`ifdef SE30_NO_CDROM
-localparam CDROM_EN = 0;
-`else
-localparam CDROM_EN = 1;
-`endif
-
-// The NuBus video-card platform, shared by the Macintosh II (this repo's
-// target) and the Macintosh IIcx (plan Section 14): the Macintosh II Video
-// Card (Toby) in NuBus slot $9 in place of the built-in 1-bit screen, the
-// card machines' identity lines, soft power, and the card's declaration ROM
-// as boot3.rom.  MACII and MACIICX both select it; IICX is the RTL flag the
-// machine keys off (se30_machine.v, se30_glue.v).  MACII additionally makes
-// the CPU a 68020 (CPU020, below); MACIICX leaves it the 68030 with its PMMU.
-// MACIIX builds the Macintosh IIx: the IIcx build (68030, the universal ROM
-// $97221136 as boot0.rom, memory menu) with the IIx's identity lines, VIA1
-// PA6 and VIA2 PB3 low (se30_machine.v IIX).  Its menu name is MACIIX.
-`ifdef MACIIX
-`define MAC_VIDCARD
-localparam IIX = 1;
-`else
-localparam IIX = 0;
-`endif
-`ifdef MACIICX
-`define MAC_VIDCARD
-`endif
-`ifdef MACII
-`define MAC_VIDCARD
-`endif
-`ifdef MAC_VIDCARD
-localparam IICX = 1;
-`else
-localparam IICX = 0;
-`endif
-
-// The Macintosh II build: MACII makes the CPU a 68020 with
-// no 68851 (tg68k.v CPU020) behind the Mac II's HMMU.  By default boot0.rom
-// is the universal ROM ($97221136), which makes it the II FDHD; the original
-// II's 256 KB ROM (Rev B, checksum $9779D2C4, reset PC $4080002A: the same
-// size and entry as the IIcx's, so the download and GLUE's ROM decode stay)
-// can be boot0.rom instead or come from Load ROM.  Rev B is the Mac II's
-// alone and reads no identity straps; the IIcx's VIA lines are the Mac II's
-// except VIA2 PB3, which it drives as the HMMU's mode (se30_machine.v).  Its
-// own menu name, MACII (games/MACII, its own PRAM), and 8 MB only: Rev B
-// sizes 1 Mbit SIMMs, not the 4 Mbit ones of the 16 MB and larger options
-// (MAME macii, m_is_original_ii).  The universal ROM can size the larger
-// SIMMs, but with the HMMU and no 68851 the machine addresses 24 bits, 8 MB
-// of RAM.
 `ifdef MACII
 localparam CPU020 = 1;
 `else
 localparam CPU020 = 0;
 `endif
+`ifdef MACIIX
+localparam IIX = 1;
+`else
+localparam IIX = 0;
+`endif
+localparam IICX = 1;                    // se30_machine's card platform flag
 
-// Opt in for Macintosh II bring-up with Toby. The BRAM backend is the default.
+`ifdef SE30_EXT_DRIVE
+localparam EXT_DRIVE = 1;
+`else
+localparam EXT_DRIVE = 0;
+`endif
+`ifdef SE30_NO_CDROM
+localparam CDROM_EN = 0;
+`else
+localparam CDROM_EN = 1;
+`endif
 `ifdef TOBY_SDRAM
-localparam TOBY_SDRAM = CPU020 && IICX;
+localparam TOBY_SDRAM = CPU020;
 `else
 localparam TOBY_SDRAM = 0;
+`endif
+
+`ifdef SE30_PERF_PROBES
+localparam PERF_PROBES = 1;
+`else
+localparam PERF_PROBES = 0;
+`endif
+`ifdef SE30_PBER
+localparam PBER = 1;
+`else
+localparam PBER = 0;
+`endif
+`ifdef SE30_BTRACE
+localparam BTRACE = 1;
+`else
+localparam BTRACE = 0;
+`endif
+`ifdef SE30_LEAN_PROBES
+localparam LEAN = 1;
+`else
+localparam LEAN = 0;
+`endif
+`ifdef SE30_LEAN_CPU
+localparam LEAN_CPU = 1;
+`else
+localparam LEAN_CPU = 0;
+`endif
+`ifdef SE30_RTRACE
+localparam RTRACE = 1;
+`else
+localparam RTRACE = 0;
+`endif
+`ifdef SE30_JTRACE
+localparam JTRACE = 1;
+`else
+localparam JTRACE = 0;
 `endif
 
 localparam CONF_STR = {
@@ -208,12 +163,9 @@ localparam CONF_STR = {
 	"MACII;;",
 `elsif MACIIX
 	"MACIIX;;",
-`elsif MACIICX
-	"MACIICX;;",
 `else
-	"MACSE30;;",
+	"MACIICX;;",
 `endif
-	"-;",
 	"S6,DSKIM*DC*MO*,Floppy 1;",
 `ifdef SE30_EXT_DRIVE
 	"S8,DSKIM*DC*MO*,Floppy 2;",
@@ -222,42 +174,44 @@ localparam CONF_STR = {
 	"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
 	"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
 `ifndef SE30_NO_CDROM
-	"SC4,ISOTO*,Mount CD-ROM;",
+	"SC4,ISOTO*,CD-ROM (SCSI ID 3);",
 `endif
 	"-;",
-	"SC2,NVR,Mount PRAM;",
-	"-;",
-	"O[2:1],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
-	"O[9:8],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
-`ifndef MACII
-	"h0O[11:10],Memory,8 MB,16 MB;",
-	"h1O[11:10],Memory,8 MB,16 MB,32 MB;",
-	"h2O[11:10],Memory,8 MB,16 MB,32 MB,64 MB;",
-`endif
 `ifdef MACII
 	// The MMU in the Mac II's socket: the AMU (the HMMU, 24-bit mapping) or
 	// a 68851 (the kernel's PMMU, which A/UX needs).  Applied at reset.
 	"O[12],MMU,AMU,68851;",
-`endif
-	"O[7:6],Mouse speed,Normal,/2,/4,/8;",
-`ifdef MAC_VIDCARD
-	"O[5],Power switch,Normal,Locked on;",
+`else
+	// Memory: only the sizes the fitted SDRAM holds (menumask, below)
+	"h0O[11:10],Memory,8 MB,16 MB;",
+	"h1O[11:10],Memory,8 MB,16 MB,32 MB;",
+	"h2O[11:10],Memory,8 MB,16 MB,32 MB,64 MB;",
 `endif
 	"-;",
-	// Advanced: Load ROM sends a system ROM into boot0's slot (index 0: ext
-	// 0, file 0) - only ROM, as a second extension would arrive at $40,
-	// boot1's.  FC remembers the file (<core>.f0) and Main loads it at every
-	// start in place of boot0.rom (user_io.cpp, boot0_loaded), so the choice
-	// sticks; with none made, boot0.rom loads.  On the Mac II the universal
-	// ROM ($97221136) makes it Apple's II FDHD: its {VIA1 PA6, VIA2 PB3} read
-	// 0, 1 (se30_machine.v) and the SWIM is already here; the Rev B ROM the
-	// original II.
-	"P1,Advanced;",
+
+	"P1,Video;",
 	"P1-;",
-	"P1FC0,ROM,Load ROM;",
+	"P1O[2:1],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+	"P1O[9:8],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+
+	// Load ROM sends a system ROM into boot0's slot (index 0: ext 0, file
+	// 0); only ROM, as a second extension would arrive at index $40.  FC
+	// remembers the file (<core>.f0) and Main loads it at every start in
+	// place of boot0.rom, so the choice sticks.
+	"P2,Advanced;",
+	"P2-;",
+	"P2FC0,ROM,Load ROM;",
+	"P2-;",
+	"P2SC2,NVR,PRAM image;",
+	"P2R[3],Clear PRAM and reset;",
+	"P2-;",
+	"P2O[7:6],Mouse speed,Normal,/2,/4,/8;",
+	"P2O[5],Power switch,Normal,Locked on;",
 	"-;",
-	"R[0],Reset & Apply Memory;",
-	"R[3],Wipe PRAM (erases settings!);",
+
+	"h3-,Changes pending;",
+	"R[0],Apply and reset;",
+
 	"v,0;",
 	"V,v",`BUILD_DATE
 };
@@ -274,22 +228,18 @@ wire  [26:0] ioctl_addr;
 wire  [15:0] ioctl_dout;
 wire         ioctl_wait;
 
-// the images, by the index used inside the core: 0 the internal drive's, 1
-// the external drive's (plan 5.14), 512-byte blocks, read by the loaders
-// (plan 5.12.5) and written back by the SD writers (plan 5.15.5 item 6: the
-// slot's lba is the writer's while it presents a block); 2 and 3 the SCSI
-// disks at IDs 0 and 1, read and written (plan 9.5); 4 the CD-ROM at ID 3,
-// read only (plan 12.3); 5 the PRAM save image, one sector (plan 13.2).
+// The images, by the index used inside the core: 0 the internal floppy, 1
+// the external one, 512-byte blocks, read by the loaders and written back
+// by the SD writers (the slot's lba is the writer's while it presents a
+// block); 2 and 3 the SCSI disks at IDs 0 and 1; 4 the CD-ROM at ID 3,
+// read only; 5 the PRAM save image, one sector.
 //
-// Main's slots differ (the h_* wires below), as its Mac SCSI family's
-// (MacLC.sv VD_*, support/mac): SC0/SC1 the SCSI disks, SC2 the PRAM, SC4
-// the CD, S6 the internal floppy, S8 the external one.  3 and 5 are held
-// for the family's BlueSCSI Toolbox and CD changer, 7 is not used (it
-// shares bit 7 with read-only).  Today Main's MacII case buffers slots
-// 0-1's writes (mac_disk.cpp) and serves the rest generically; joining the
-// family adds CUE/CHD discs on 4 and the Toolbox.  The SE/30 and IIcx
-// builds (danielb's machines; this layout is ours, not db0's) take the
-// same map and get the generic path.
+// Main's slots differ (the h_* wires below) and follow its Mac SCSI
+// family (MacLC.sv VD_*, support/mac): SC0/SC1 the SCSI disks, SC2 the
+// PRAM, SC4 the CD, S6 the internal floppy, S8 the external one.  3 and 5
+// are held for the family's BlueSCSI Toolbox and CD changer; 7 is unused
+// (it shares bit 7 with read-only).  Main's MacII case buffers slots 0-1's
+// writes (mac_disk.cpp) and serves the rest generically.
 // The data bus is shared; each client takes sd_buff_wr only under its own
 // sd_ack.
 wire   [5:0] img_mounted;
@@ -317,7 +267,7 @@ assign sd_lba[4]      = scsi_io_lba[95:64];
 assign sd_lba[5]      = 32'd0;                   // the PRAM image: one sector
 assign sd_blk_cnt[0]  = 6'd0;
 assign sd_blk_cnt[1]  = 6'd0;
-assign sd_blk_cnt[2]  = scsi_io_blk_cnt[5:0];    // a SCSI write request's sectors - 1 (plan 10.4 item 3)
+assign sd_blk_cnt[2]  = scsi_io_blk_cnt[5:0];    // a SCSI write request's sectors - 1
 assign sd_blk_cnt[3]  = scsi_io_blk_cnt[11:6];
 assign sd_blk_cnt[4]  = 6'd0;                    // the CD: reads, one sector a request
 assign sd_blk_cnt[5]  = 6'd0;
@@ -392,25 +342,16 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(9)) hps_io
 );
 
 ///////////////////////   CLOCKS   ///////////////////////////////
-// One PLL (rtl/pll, plan 3.2, 3.8 item 18): clk_sys is 2 x C16M = 31.3344
-// MHz, the board's own oscillator; clk_mem is 3 x clk_sys for the SDRAM,
-// phase-locked; clk_sdc, clk_capa and clk_capb are clk_mem shifted by
-// +1.064, -0.266 and -2.261 ns - the SDRAM chip's clock and the two
-// read-data captures (rtl/se30_sdram.v's header).  phi1 and phi2 mark
-// C16M's edges, one clk_sys each, alternating.
+// One PLL (rtl/pll): clk_sys is 2 x C16M = 31.3344 MHz, the board's own
+// oscillator; clk_mem is 3 x clk_sys for the SDRAM, phase-locked; clk_sdc,
+// clk_capa and clk_capb are clk_mem shifted for the SDRAM chip's clock and
+// the two read-data captures (rtl/se30_sdram.v's header).  clk_pix is the
+// video card's dot clock: its 30.24 MHz (864 x 525 at 66.67 Hz) as near as
+// this PLL comes, 30.2153 MHz (-0.082 %).  A separate, exact PLL cannot
+// sit where the framework's HDMI clock switch needs it (rtl/pll.v).  phi1
+// and phi2 mark C16M's edges, one clk_sys each, alternating.
 
-wire clk_sys, clk_mem, clk_sdc, clk_capa, clk_capb, pll_locked;
-wire clk_k;                 // SE30_KCLK only: the CPU kernel's clock (below)
-// The IIcx card's dot clock, clk_pix: the book's 30.24 MHz (864 x 525 at
-// 66.67 Hz) as near as the main PLL gives it - 30.2153 MHz, its sixth
-// output (rtl/pll; -0.082 %, the card's frame 66.61 Hz).  A PLL of its own
-// (rtl/pll_vid, 2026-10-09 to 10-23) was exact but could not sit where
-// the framework's HDMI clock switch and its reconfigured PLL need it:
-// KNOWN ISSUES 24.  The SE/30 build has no card.
-wire clk_pix;
-`ifndef MAC_VIDCARD
-assign clk_pix = clk_sys;
-`endif
+wire clk_sys, clk_mem, clk_sdc, clk_capa, clk_capb, clk_pix, pll_locked;
 pll pll
 (
 	.refclk(CLK_50M),
@@ -420,31 +361,12 @@ pll pll
 	.outclk_2(clk_sdc),
 	.outclk_3(clk_capa),
 	.outclk_4(clk_capb),
-`ifdef SE30_KCLK
-	.outclk_5(clk_k),
-`elsif MAC_VIDCARD
 	.outclk_5(clk_pix),
-`endif
 	.locked(pll_locked)
 );
 
-// SE30_KCLK (branch iici, the IIci timing test; tg68k.v CLOCKING): the
-// kernel runs on clk_k, the CPU clock at half clk_sys from the same PLL,
-// and phi follows it: phi2 is the clk_sys clock after a clk_k rising edge
-// (tk toggled at that edge, not yet copied), phi1 the clock that ends at
-// the next one.
-`ifdef SE30_KCLK
-localparam KCLK = 1;
-reg tk = 0, tk_q = 0;
-always @(posedge clk_k) tk <= ~tk;
-always @(posedge clk_sys) tk_q <= tk;
-wire phi = tk ^ tk_q;
-`else
-localparam KCLK = 0;
-assign clk_k = 1'b0;
 reg phi = 0;
 always @(posedge clk_sys) phi <= ~phi;
-`endif
 wire phi1 = ~phi;
 wire phi2 = phi;
 
@@ -460,14 +382,13 @@ always @(posedge clk_sys) lock_s <= {lock_s[0], pll_locked};
 // RESET during boot: feeding it back is an infinite reset loop).
 // Held also until the saved PRAM is in the RTC (se30_pram's ready: a load,
 // no image, or its backstop), and restarted when a late load or the OSD's
-// wipe asks (plan 13.2).
+// wipe asks.
 
-// The IIcx's soft power (plan 14.2 item 9, Guide ch. 6): Shut Down drives
-// /POWEROFF (VIA2 PB2) low and the supply goes off 2 ms later.  Off, the
-// machine is held and the screen dark until the keyboard's Power key (the
-// PS/2 ACPI Power key) or the OSD's reset.  With the rear switch locked on
-// (the OSD's "Power switch"), the IIcx restarts instead.  PRAM is kept, as
-// the battery keeps it.
+// Soft power: Shut Down drives /POWEROFF (VIA2 PB2) low and the supply goes
+// off 2 ms later.  Off, the machine is held and the screen dark until the
+// keyboard's Power key (the PS/2 ACPI Power key) or the OSD's reset.  With
+// the rear switch locked on (the OSD's "Power switch"), the machine
+// restarts instead.  PRAM is kept, as the battery keeps it.
 reg         machine_reset_n = 0;
 wire        poweroff_req, pwr_off, pwr_restart;
 reg         pwr_key_q = 0;
@@ -494,32 +415,34 @@ always @(posedge clk_sys) begin
 	else machine_reset_n <= 1;
 end
 
-// The memory option (plan 13.4, FUTURE ADDITIONS 5): the SIMMs change only
-// while the machine is held, as fitting them is a power-off job; the ROM
-// sizes RAM afresh on every reset (plan 13.4.1), so "Reset & Apply Memory"
-// is enough.  The OSD offers what the fitted module holds (hps_io's
-// sdram_sz, from Main_MiSTer: [15] set, [1:0] 1/2/3 = 32/64/128 MB): 8 and
-// 16 MB on a 32 MB module or an unknown one, 32 MB on 64 MB (the RAM's
-// second 16 MB at SDRAM 32 MB, rtl/se30_simms.v), 64 MB on 128 MB when the
-// training found its second chip clean (c1_ok: the top 16 MB live there).
-// The stored choice is clamped to that, so an old setting never selects
-// absent RAM.
+// The memory option (IIx and IIcx; the Mac II is fixed at 8 MB, as its HMMU
+// addresses 24 bits): the SIMMs change only while the machine is held, as
+// fitting them is a power-off job; the ROM sizes RAM afresh on every reset,
+// so "Reset and apply" is enough.  The OSD offers what the fitted module
+// holds (hps_io's sdram_sz, from Main_MiSTer: [15] set, [1:0] 1/2/3 =
+// 32/64/128 MB): 8 and 16 MB on a 32 MB module or an unknown one, 32 MB on
+// 64 MB (the RAM's second 16 MB at SDRAM 32 MB, rtl/se30_simms.v), 64 MB on
+// 128 MB when the training found its second chip clean (c1_ok: the top 16
+// MB live there).  The stored choice is clamped to that, so an old setting
+// never selects absent RAM.
 wire        c1_ok;
 wire  [1:0] mem_max = (!sdram_sz[15] || sdram_sz[1:0] < 2'd2) ? 2'd1 :
                       (sdram_sz[1:0] == 2'd2 || !c1_ok)        ? 2'd2 : 2'd3;
-assign      menumask = {13'd0, mem_max == 2'd3, mem_max == 2'd2, mem_max == 2'd1};
+wire  [1:0] ram_want = CPU020 ? 2'd0 : (status[11:10] > mem_max) ? mem_max : status[11:10];
 reg   [1:0] ram_size = 0;
-always @(posedge clk_sys) if (!machine_reset_n) ram_size <= CPU020 ? 2'd0 :   // the Mac II: 8 MB (above)
-                                                           (status[11:10] > mem_max) ? mem_max : status[11:10];
+always @(posedge clk_sys) if (!machine_reset_n) ram_size <= ram_want;
 // The Mac II's MMU option (O[12]), held from reset like the memory size
+wire        mmu_want = CPU020 && status[12];
 reg         mmu851 = 0;
-always @(posedge clk_sys) if (!machine_reset_n) mmu851 <= CPU020 && status[12];
+always @(posedge clk_sys) if (!machine_reset_n) mmu851 <= mmu_want;
+// "Changes pending" (menumask bit 3) while either differs from what runs
+wire        pending = (ram_size != ram_want) || (mmu851 != mmu_want);
+assign      menumask = {12'd0, pending, mem_max == 2'd3, mem_max == 2'd2, mem_max == 2'd1};
 
 ///////////////////////   PERSISTENT PRAM   //////////////////////
-// The RTC's 256 bytes in one sector of the PRAM image, Main's SC2 (plan
-// 13.2, the LC core's model): loaded when the image mounts, saved ~2 s
-// after the Mac's last PRAM write and when the OSD opens, wiped from the
-// OSD.
+// The RTC's 256 bytes in one sector of the PRAM image, Main's SC2 (the LC
+// core's model): loaded when the image mounts, saved ~2 s after the Mac's
+// last PRAM write and when the OSD opens, wiped from the OSD.
 
 wire        pram_sd_rd, pram_sd_wr, pram_ready, pram_restart;
 wire [15:0] pram_sd_din;
@@ -538,17 +461,17 @@ se30_pram pram (
 	.ready(pram_ready), .restart(pram_restart), .dbg(dbg_pram));
 
 ///////////////////////   ROM DOWNLOADS   ////////////////////////
-// Main sends bootN.rom with index N << 6 (plan 3.4): boot0.rom, the 256 KB
-// SE/30 ROM, to the SDRAM's ROM region as big-endian words; boot1.rom, the
-// 8 KB declaration ROM, to the video's BRAM a byte at a time; boot2.rom,
-// the ADB transceiver's program (342S0440-B, plan 6.3.4), 512 words of
-// two bytes, low byte first, twelve bits used, straight into its store.
-// Each word holds the HPS (ioctl_wait) until the memory has taken it.
+// Main sends bootN.rom with index N << 6: boot0.rom, the system ROM, to
+// the SDRAM's ROM region as big-endian words, each holding the HPS
+// (ioctl_wait) until the memory has taken it; boot2.rom, the ADB
+// transceiver's program (342S0440-B), 512 words of two bytes, low byte
+// first, twelve bits used, straight into its store; boot3.rom, the video
+// card's declaration ROM.  boot1 (the SE/30's built-in video ROM) is not
+// used.
 
 wire boot0 = (ioctl_index[7:0] == 8'h00);
-wire boot1 = (ioctl_index[7:0] == 8'h40);
 wire boot2 = (ioctl_index[7:0] == 8'h80);
-wire boot3 = (ioctl_index[7:0] == 8'hC0);              // the IIcx's card ROM (plan 14.2 item 6)
+wire boot3 = (ioctl_index[7:0] == 8'hC0);
 
 reg         adb_pm_we = 0;
 reg   [8:0] adb_pm_waddr;
@@ -563,10 +486,8 @@ reg         dl_req = 0;
 reg  [23:0] dl_addr;
 reg  [15:0] dl_data;
 wire        dl_ack;
-reg         declrom_we = 0, dr_second = 0;
-// boot3.rom, the IIcx card's declaration ROM: 4 KB, a byte at a time as
-// the video ROM's (byte 0 is the low half of each HPS word); the card
-// un-reverses and inverts it (plan 14.2 item 5)
+// boot3.rom: 4 KB, a byte at a time (byte 0 is the low half of each HPS
+// word); the card un-reverses and inverts it
 reg         cardrom_we = 0, cr_second = 0;
 reg  [11:0] cardrom_waddr;
 reg   [7:0] cardrom_wdata, cr_hi;
@@ -579,29 +500,18 @@ always @(posedge clk_sys) begin
 		cardrom_we <= 1; cardrom_waddr <= {cardrom_waddr[11:1], 1'b1}; cardrom_wdata <= cr_hi; cr_second <= 0;
 	end
 end
-reg  [12:0] declrom_waddr;
-reg   [7:0] declrom_wdata, dr_hi;
-assign ioctl_wait = dl_req || dr_second;
+assign ioctl_wait = dl_req;
 
 always @(posedge clk_sys) begin
-	declrom_we <= 0;
 	if (ioctl_wr && ioctl_download && boot0) begin
 		dl_req  <= 1;
-		dl_addr <= 24'hC00000 + ioctl_addr[18:1];       // word $C00000: 24 MB, above 16 MB of RAM (plan 13.4)
+		dl_addr <= 24'hC00000 + ioctl_addr[18:1];       // word $C00000: 24 MB, above 16 MB of RAM
 		dl_data <= {ioctl_dout[7:0], ioctl_dout[15:8]};   // byte 0 is the low half of the HPS word
 	end else if (dl_req && dl_ack) dl_req <= 0;
-
-	if (ioctl_wr && ioctl_download && boot1) begin
-		declrom_we <= 1; declrom_waddr <= {ioctl_addr[12:1], 1'b0}; declrom_wdata <= ioctl_dout[7:0];
-		dr_hi <= ioctl_dout[15:8]; dr_second <= 1;
-	end else if (dr_second) begin
-		declrom_we <= 1; declrom_waddr <= {declrom_waddr[12:1], 1'b1}; declrom_wdata <= dr_hi;
-		dr_second <= 0;
-	end
 end
 
 ///////////////////////   THE FLOPPY   ///////////////////////////
-// The internal drive's disk (plan 5.12.5, 5.12.5b): the loader streams the
+// The internal drive's disk: the loader streams the
 // mounted image into SDRAM at word $800000 and says when a whole disk
 // is in; the encoder lays the head's cylinder out as the ROM's formatter
 // would, a bit a cell, into the track buffers the drive plays; the two
@@ -620,7 +530,7 @@ wire [23:0] ld_addr, en_addr;
 wire [15:0] ld_wdata, en_rdata;
 wire        dk_req, dk_we, dk_ack;
 wire [23:0] dk_addr;
-// the IIcx card's VRAM above its block RAM (plan 14.3 item 4); idle in the SE/30 build
+// the video card's VRAM above its block RAM (TOBY_SDRAM) and its scanout
 wire        vr_req, vr_we, vr_ack;
 wire [22:0] vr_addr;
 wire  [3:0] vr_be;
@@ -630,7 +540,7 @@ wire [22:2] sc_addr;
 wire [31:0] sc_data;
 wire [15:0] dk_wdata, dk_rdata;
 wire [15:0] ld_dbg, en_dbg;
-// writing (plan 5.15, and MFM 5.16): the drive's recording and arcs, the
+// writing (GCR and MFM): the drive's recording and arcs, the
 // decoder and the SD writer; a disk is protected only when mounted read-only
 wire        disk_wprot = flp_readonly;
 wire        trk_we, trk_wbit, arc_done, arc_side, arc_whole;
@@ -678,11 +588,9 @@ wire [15:0] sector2_data, moof2_data;
 wire [12:0] moof2_lba;
 wire [11:0] cm2_blk;
 
-// SE30_NO_FLOPPY (a debug build's room, Daniel 2026-10-19: "I suggest
-// removing the floppy drive"): the internal drive's image chain is left out -
-// no loader, encoder, decoder or SD writer - so the drive stays, always
-// empty, as a machine with no disk inserted (the SWIM and the ROM's drive
-// probes as built)
+// SE30_NO_FLOPPY (room for a debug build): the internal drive's image
+// chain is left out - no loader, encoder, decoder or SD writer - so the
+// drive stays, always empty, as a machine with no disk inserted
 `ifdef SE30_NO_FLOPPY
 assign flp_sd_lba   = 32'd0;
 assign sd_rd[0]     = 1'b0;
@@ -762,7 +670,7 @@ se30_flp_encoder flp_encoder
 	.dbg(en_dbg)
 );
 
-// the written cylinder back into the image, and the image back to the card (plan 5.15)
+// the written cylinder back into the image, and the image back to the SD card
 se30_flp_decoder flp_decoder
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
@@ -909,9 +817,9 @@ se30_flp_dkmux flp_dkmux
 );
 
 ///////////////////////   SDRAM   ////////////////////////////////
-// rtl/se30_sdram.v (plan 3.3).  Its reset is the PLL's lock alone: the
-// ladder is content-preserving and the ROM stays in SDRAM across resets,
-// and so does the read-capture training's choice (plan 3.8 item 18):
+// rtl/se30_sdram.v.  Its reset is the PLL's lock alone: the ladder is
+// content-preserving and the ROM stays in SDRAM across resets, and so does
+// the read-capture training's choice:
 // cap_sel says which capture it chose, cap_ok which ones passed; both go
 // to the probe deck's PSTA.
 
@@ -923,20 +831,20 @@ wire [24:0] mem_addr;
 wire  [3:0] mem_be;
 wire [31:0] mem_wdata, mem_rdata;
 
-// The JTAG memory peek and poke (plan 3.8 items 18 and 19, the probe deck's
+// The JTAG memory peek and poke (the probe deck's
 // PPEK/PPOK/PRAW): while pk_hold holds the machine in reset, the poke owns
 // the controller's CPU port and its raw experiment port, and on each toggle
 // of go reads or writes the longword pk_addr or runs one raw experiment.
 // Without the probes the machine owns the ports outright.
 wire        pk_hold, pk_start, pk_req, pk_we;
-wire [24:0] pk_addr;                    // the 128 MB (plan 13.6: chip 1 above longword $1000000)
+wire [24:0] pk_addr;                    // the 128 MB (chip 1 above longword $1000000)
 wire  [3:0] pk_be;
 wire [31:0] pk_wdata;
 wire        raw_req, raw_ack;
 wire [63:0] raw_ctl;
 wire [23:0] raw_addr;
 wire        dqm_force;
-wire        raw_chip;                   // a raw experiment on chip 1 (plan 13.6)
+wire        raw_chip;                   // a raw experiment on chip 1
 
 se30_sdram #(.SCANOUT(TOBY_SDRAM)) sdram
 (
@@ -988,7 +896,7 @@ wire [31:0] dbg_scc;
 wire [31:0] dbg_asc;
 wire  [1:0] dbg_fpu;
 wire [35:0] dbg_pace;
-// PSCS's sector count: the SCSI slots' sd_ack rising edges (plan 9.8)
+// PSCS's sector count: the SCSI slots' sd_ack rising edges
 reg   [9:0] scsi_sectors = 0;
 reg   [1:0] scsi_ack_q = 0;
 always @(posedge clk_sys) begin
@@ -1000,13 +908,13 @@ end
 // before the ADB mouse takes them (rtl/se30_adb_dev.v, se30_mouse_speed).
 se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mouse), .ps2_out(ps2_mouse_s));
 
-se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .KCLK(KCLK), .IICX(IICX),
+se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX),
 	.CPU020(CPU020), .IIX(IIX), .TOBY_SDRAM(TOBY_SDRAM)) machine
 (
-	.clk(clk_sys), .clk_k(clk_k), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size), .mmu851(mmu851),
+	.clk(clk_sys), .clk_k(1'b0), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size), .mmu851(mmu851),
 	.mem_start(mem_start), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
 	.mem_be(mem_be), .mem_wdata(mem_wdata), .mem_rdata(mem_rdata), .mem_ack(mem_ack),
-	.declrom_we(declrom_we), .declrom_waddr(declrom_waddr), .declrom_wdata(declrom_wdata),
+	.declrom_we(1'b0), .declrom_waddr(13'd0), .declrom_wdata(8'd0),   // the SE/30's video ROM: unused
 	.cardrom_we(cardrom_we), .cardrom_waddr(cardrom_waddr), .cardrom_wdata(cardrom_wdata), .clk_pix(clk_pix),
 	.poweroff_req(poweroff_req),
 	.vr_req(vr_req), .vr_we(vr_we), .vr_addr(vr_addr), .vr_be(vr_be), .vr_wdata(vr_wdata), .vr_rdata(vr_rdata), .vr_ack(vr_ack),
@@ -1039,32 +947,27 @@ se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .KCLK(KCLK), .IICX(II
 	.scsi_io_lba(scsi_io_lba), .scsi_io_rd(scsi_io_rd), .scsi_io_wr(scsi_io_wr), .scsi_io_blk_cnt(scsi_io_blk_cnt), .scsi_io_ack(sd_ack[4:2]),
 	.scsi_sd_buff_addr(sd_buff_addr), .scsi_sd_buff_dout(sd_buff_dout), .scsi_sd_buff_din(scsi_sd_buff_din),
 	.scsi_sd_buff_wr(sd_buff_wr),
-	.scc_port_in(6'b110_110), .scc_port_out()   // both serial ports empty (plan 10.3)
+	.scc_port_in(6'b110_110), .scc_port_out()   // both serial ports empty
 );
 
 assign LED_DISK = {1'b0, dbg_swim[15] | dbg_fdhd2[15]};   // either drive's motor (se30_fdhd's dbg[15])
 
 ///////////////////////   VIDEO   ////////////////////////////////
-// The pixel clock is C16M: one pixel every other clk_sys.  The syncs are
-// active low, as MacPlus presents them; the framework normalises.
+// The video card's own dot clock, a pixel every clock (clk_pix, above).
+// The syncs are active low; the framework normalises.
+assign CLK_VIDEO = clk_pix;
+assign CE_PIXEL  = 1'b1;
 
-// The IIcx: the card's own dot clock, a pixel every clock (clk_pix, above).
-assign CLK_VIDEO = IICX ? clk_pix : clk_sys;
-assign CE_PIXEL  = IICX ? 1'b1 : KCLK ? phi2 : phi1;   // KCLK: the devices' C16M enable is phi2 (se30_machine.v)
-
-// 512 x 342 at square pixels, the SE/30's own image (256:171, as
-// MacPlus has it; plan 3.5); the IIcx's card, 640 x 480 (4:3).  The
-// framework's video_freak applies the OSD's "Scale" (integer scaling;
-// no crop - 342 x 3 and 480 x 2 already fit 1080p); tools/aspect_check.py
-// shows every mode fits every panel.
+// 640 x 480 at 4:3.  The framework's video_freak applies the OSD's "Scale"
+// (integer scaling; no crop - 480 x 2 already fits 1080p).
 wire [1:0] ar = status[2:1];
 wire       vga_de = ~(hblank | vblank);
 video_freak video_freak
 (
 	.*,
 	.VGA_DE_IN(vga_de),
-	.ARX((!ar) ? (IICX ? 12'd4 : 12'd256) : (ar - 1'd1)),
-	.ARY((!ar) ? (IICX ? 12'd3 : 12'd171) : 12'd0),
+	.ARX((!ar) ? 12'd4 : (ar - 1'd1)),
+	.ARY((!ar) ? 12'd3 : 12'd0),
 	.CROP_SIZE(12'd0),
 	.CROP_OFF(5'd0),
 	.SCALE({1'b0, status[9:8]})
@@ -1072,15 +975,14 @@ video_freak video_freak
 
 assign VGA_HS = hsync_n;
 assign VGA_VS = vsync_n;
-assign VGA_R  = pwr_off ? 8'd0 : rgb[23:16];                // off: the screen dark (the IIcx's soft power)
+assign VGA_R  = pwr_off ? 8'd0 : rgb[23:16];                // soft power off: the screen dark
 assign VGA_G  = pwr_off ? 8'd0 : rgb[15:8];
 assign VGA_B  = pwr_off ? 8'd0 : rgb[7:0];
 
 ///////////////////////   PROBES   ///////////////////////////////
-// The IIcx card's instrument (plan 14.3 step 6): one JTAG probe, PCRD,
-// read with scripts/read_probes.tcl; built with SE30_CARD_PROBE defined in
-// MacIIcx.qsf (a debug build, not a release).  Independent of the deck
-// below, which the IIcx build has no room for.
+// The video card's instrument: PCRD, PCRT and PCRW, read with
+// scripts/read_probes.tcl; built with SE30_CARD_PROBE (a debug build, not
+// a release).  Independent of the deck below.
 `ifdef SE30_CARD_PROBE
 reg [63:0] pcrd_r = 0, pcrt_r = 0;
 reg [15:0] pcrw_r = 0;
@@ -1102,16 +1004,16 @@ altsource_probe #(
 assign dbg_tr_addr = 10'd0;
 `endif
 
-// JTAG In-System Probes for the bring-up (plan 3.5), read with
-// quartus_stp; FPGA-only, behind USE_DBG_PROBES in MacSE30.qsf.
+// JTAG In-System Probes for the bring-up, read with quartus_stp;
+// FPGA-only, behind USE_DBG_PROBES.
 
 `ifdef USE_DBG_PROBES
-// the data of the machine's last acknowledged memory read, for PMEM (plan
-// 3.8 item 18: the reset vector should read $4080002A)
+// the data of the machine's last acknowledged memory read, for PMEM (the
+// reset vector should read $4080002A)
 reg [31:0] mem_last_rdata = 0;
 always @(posedge clk_sys) if (mem_req && mem_ack && !mem_we) mem_last_rdata <= mem_rdata;
 
-// PFLP (plan 5.12.8): the loader's and the encoder's states, the words the
+// PFLP: the loader's and the encoder's states, the words the
 // disk port has moved, and the bytes the ROM has taken from the SWIM's
 // data register (its valid reads)
 reg  [15:0] flp_words = 0, flp_bytes = 0, flp2_words = 0;
@@ -1120,11 +1022,11 @@ always @(posedge clk_sys) begin
 	dk_ack_q <= dk_ack;
 	dk2_ack_q <= ld2_ack | en2_ack;
 	if (dk_ack && !dk_ack_q) flp_words <= flp_words + 1'd1;
-	if ((ld2_ack | en2_ack) && !dk2_ack_q) flp2_words <= flp2_words + 1'd1;   // PFL2: the external drive's (5.14)
+	if ((ld2_ack | en2_ack) && !dk2_ack_q) flp2_words <= flp2_words + 1'd1;   // PFL2: the external drive's
 	if (dbg_swim_vread) flp_bytes <= flp_bytes + 1'd1;
 end
 
-// PSCT (plan 10.4 item 3): where the SCSI disk's time goes.  Free-running
+// PSCT: where the SCSI disk's time goes.  Free-running
 // counters on clk_sys; the reader takes the difference of two reads, one
 // either side of a test (read_probes.tcl scsitime).  An HPS request is
 // timed from the target's io_rd or io_wr rising to sd_ack falling (the
@@ -1132,7 +1034,7 @@ end
 // high); one request is in flight at a time per disk, and the two disks'
 // slots are taken together (the test uses one).  dbg_scsi[1] is a target's
 // hold-off (a data phase waiting on the HPS), dbg_scsi[0] GLUE holding the
-// CPU at $50006000 for DRQ.  Since multi-block writes (compile 39) a write
+// CPU at $50006000 for DRQ.  Since multi-block writes, a write
 // request carries sd_blk_cnt + 1 sectors; st_wr_sec counts them.
 // Built with SE30_PERF_PROBES only (above).
 `ifdef SE30_PERF_PROBES
@@ -1191,14 +1093,13 @@ wire [463:0] scsi_meter = 464'd0;
 // longword address[24:0]}; PPOK's is {25'b0, raw chip, DQM force, odd,
 // byte enables[3:0], write data[31:0]}; PRAW's is the controller's raw
 // schedule word (its header).  The address reaches the 128 MB and the raw
-// chip bit a 128 MB module's second chip (plan 13.6).
+// chip bit a 128 MB module's second chip.
 // A toggle of go while hold is up runs one operation: a read or a write
 // through the CPU port as GLUE would (start for one clk_sys, then the
 // request until the acknowledge), or a raw experiment at word address
 // {longword address, odd}.  PPEK's probe returns {operations done[7:0],
 // data[31:0]} in ONE word - the count and the data of the same operation,
-// so the reader can never pair a new count with old data (item 18's peek
-// kept them in two probes and was seen one read behind); PPKS is status.
+// so the reader can never pair a new count with old data; PPKS is status.
 wire [31:0] pk_src;
 wire [63:0] pok_src, praw_src;
 reg  [31:0] pk_data = 0;
@@ -1216,7 +1117,7 @@ assign raw_req  = raw_req_r;
 assign raw_ctl  = praw_src;
 assign raw_addr = {pk_src[22:0], pok_src[36]};
 assign raw_chip = pok_src[38];
-assign dqm_force = pk_hold && pok_src[37];                   // item 21: the mask high (A12:11, item 22)
+assign dqm_force = pk_hold && pok_src[37];                   // the mask high (A12:11)
 always @(posedge clk_sys) begin
 	pk_go_q    <= pk_src[31];
 	pk_start_r <= 0;
