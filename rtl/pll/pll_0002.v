@@ -13,7 +13,7 @@
 //   outclk_3  +10372 ps = 78 steps   read-data capture A, 0.266 ns BEFORE
 //                                    clk_mem's edge
 //   outclk_4   +8377 ps = 63 steps   read-data capture B, 2.261 ns before
-// Why these numbers is rtl/se30_sdram.v's header and MacSE30.sdc.
+// Why these numbers is rtl/se30_sdram.v's header and MacII.sdc.
 
 `timescale 1ns/10ps
 module  pll_0002(

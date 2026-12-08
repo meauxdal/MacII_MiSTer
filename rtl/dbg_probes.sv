@@ -7,7 +7,7 @@
 // same primitive and reader (quartus_stp -t scripts/read_probes.tcl).
 // Reading over JTAG is the one hardware access the standing rules allow.
 //
-// FPGA-ONLY: instantiated from MacSE30.sv behind USE_DBG_PROBES (set in
+// FPGA-ONLY: instantiated from MacII.sv behind USE_DBG_PROBES (set in
 // MacSE30.qsf), so altsource_probe never reaches a simulator.
 //
 // The deck, five 32-bit probes:
@@ -93,7 +93,7 @@
 //         sectors moved [9:0]
 // and, since plan 10.4 item 3 (the Disk figure):
 //   PSCT  464 bits, registered here on clk, free-running counters (the
-//         reader differences two reads; MacSE30.sv's meter): {clocks[39:0],
+//         reader differences two reads; MacII.sv's meter): {clocks[39:0],
 //         a target BSY[39:0], a target's hold-off[39:0], GLUE holding the
 //         CPU for DRQ[39:0], commands (BSY rises)[23:0], then for HPS reads
 //         {requests[23:0], clocks request to sd_ack's fall summed[39:0],
@@ -126,7 +126,7 @@
 //         .tcl profile start | stop | read
 //   PSCT, PFPU and PPRF are measurement probes, their questions answered
 //   (plan 10.4 items 3 and 4); they are built only with PERF_PROBES = 1
-//   (MacSE30.sv's SE30_PERF_PROBES), to leave their logic to the features
+//   (MacII.sv's SE30_PERF_PROBES), to leave their logic to the features
 //   still to build.  Without them the reader says the bitstream has none.
 // and, since plan 11.3 (the ASC):
 //   PASC  32 bits, registered here on clk: se30_asc's dbg {mode[1:0], $804
@@ -155,14 +155,14 @@
 //         software issues with no 68882 to answer them (plan 5.12.12 item 8)
 
 module dbg_probes #(
-	parameter PERF_PROBES = 0,            // PSCT, PFPU, PPRF: MacSE30.sv's SE30_PERF_PROBES (plan 10.4)
-	parameter PBER = 0,                   // PBER: MacSE30.sv's SE30_PBER (KNOWN ISSUES 8; off by default, Daniel 2026-10-07)
-	parameter BTRACE = 0,                 // PBTD/PBTC: the bus-error trace (KNOWN ISSUES 20), MacSE30.sv's SE30_BTRACE
-	parameter RTRACE = 0,                 // PRTD/PRTC: the format $A replay trace (KNOWN ISSUES 20), MacSE30.sv's SE30_RTRACE
-	parameter JTRACE = 0,                 // PJTD/PJTC: the jump-to-low-memory trace (KNOWN ISSUES 22), MacSE30.sv's SE30_JTRACE
-	parameter LEAN = 0,                   // MacSE30.sv's SE30_LEAN_PROBES: only PBLD, PPEK/PPOK/PPKS and the opt-in
+	parameter PERF_PROBES = 0,            // PSCT, PFPU, PPRF: MacII.sv's SE30_PERF_PROBES (plan 10.4)
+	parameter PBER = 0,                   // PBER: MacII.sv's SE30_PBER (KNOWN ISSUES 8; off by default, Daniel 2026-10-07)
+	parameter BTRACE = 0,                 // PBTD/PBTC: the bus-error trace (KNOWN ISSUES 20), MacII.sv's SE30_BTRACE
+	parameter RTRACE = 0,                 // PRTD/PRTC: the format $A replay trace (KNOWN ISSUES 20), MacII.sv's SE30_RTRACE
+	parameter JTRACE = 0,                 // PJTD/PJTC: the jump-to-low-memory trace (KNOWN ISSUES 22), MacII.sv's SE30_JTRACE
+	parameter LEAN = 0,                   // MacII.sv's SE30_LEAN_PROBES: only PBLD, PPEK/PPOK/PPKS and the opt-in
 	                                      //   groups (PBER, BTRACE, PERF) - the rest left out to make room (2026-10-14)
-	parameter LEAN_CPU = 0                // MacSE30.sv's SE30_LEAN_CPU: a lean deck keeps the CPU's own - PIFA, PLAS,
+	parameter LEAN_CPU = 0                // MacII.sv's SE30_LEAN_CPU: a lean deck keeps the CPU's own - PIFA, PLAS,
 	                                      //   PSTA, PEXC, PTRP, PFLN: where it is, why it stopped (KNOWN ISSUES 20)
 ) (
 	input  wire        clk,
@@ -373,7 +373,7 @@ module dbg_probes #(
 	// as the exception is taken[55:0]} - the PMMU's fault address, its
 	// MMUSR-coded status, FC, read/write, an instruction fetch, and which
 	// kind of bus error was pending - then a 16-bit count of them (wraps).
-	// About 1,405 ALMs, so built only with PBER = 1 (MacSE30.sv's
+	// About 1,405 ALMs, so built only with PBER = 1 (MacII.sv's
 	// SE30_PBER): its question is answered (KNOWN ISSUES 8 was the kernel's
 	// combinational loop), and it is kept for the next unexplained bus
 	// error, traded for other probes in that debug build.
@@ -751,7 +751,7 @@ module dbg_probes #(
 		) cp_pmem (.probe(mem_last), .source(), .source_clk(clk), .source_ena(1'b1));
 	end endgenerate
 
-	// the JTAG memory peek and poke (MacSE30.sv, plan 3.8 items 18 and
+	// the JTAG memory peek and poke (MacII.sv, plan 3.8 items 18 and
 	// 19): the host writes the sources, the top runs the operation, PPEK
 	// returns the count and the data together
 	altsource_probe #(

@@ -5,7 +5,7 @@
 //
 // WHAT IT IS
 //   Everything of the machine that is not the MiSTer framework's, behind
-//   one seam: MacSE30.sv (the emu shell) gives it the clocks, the reset,
+//   one seam: MacII.sv (the emu shell) gives it the clocks, the reset,
 //   the memory port to the SDRAM controller and the declaration ROM's
 //   load, and takes the video; the full-system bench (sim/machine/) gives
 //   it the same things without the framework.  Nothing in here knows about
@@ -43,7 +43,7 @@
 //   the SWIM as it does the VIAs; the drives are not on RESET* and see only
 //   power-up.  The disks themselves are outside: each drive's disk
 //   interface (disk_in, eject, the cylinder and the track buffers' read
-//   port) goes to its loader and encoder in MacSE30.sv, beside hps_io and
+//   port) goes to its loader and encoder in MacII.sv, beside hps_io and
 //   the SDRAM (plan 5.12.12 item 7, 5.14).
 //
 // THE ADB (plan 6.2-6.4, 6.6) - the transceiver is a PIC1654S running
@@ -78,8 +78,8 @@ module se30_machine #(
   parameter DECLROM_HEX = "",          // the video's declaration ROM preload, for the benches
   parameter V_TOTAL     = 370,
   parameter FPU_UCODE   = "rtl/fpu/ucode/",  // the 68882's microcode images (the benches: ../../rtl/fpu/ucode/)
-  parameter EXT_DRIVE   = 1,                 // the external FDHD on /ENBL2 (plan 5.14; a build option, 10.4 item 3: MacSE30.sv passes 0 unless SE30_EXT_DRIVE is defined)
-  parameter CDROM_EN    = 1,                 // the CD-ROM at SCSI ID 3 (plan Section 12; MacSE30.sv passes 0 when SE30_NO_CDROM is defined)
+  parameter EXT_DRIVE   = 1,                 // the external FDHD on /ENBL2 (plan 5.14; a build option, 10.4 item 3: MacII.sv passes 0 unless SE30_EXT_DRIVE is defined)
+  parameter CDROM_EN    = 1,                 // the CD-ROM at SCSI ID 3 (plan Section 12; MacII.sv passes 0 when SE30_NO_CDROM is defined)
   parameter KCLK        = 0,                 // 1: the CPU kernel on clk_k (tg68k.v CLOCKING; the IIci's 25 MHz)
   parameter ROM_AW      = 16,                // the ROM's longword address bits (16 = 256 KB; 17 = 512 KB, the IIci ROM bench)
   parameter IICX        = 0,                 // the Macintosh IIcx build (plan Section 14): the card in slot $9 for the 1-bit video, its identity lines
@@ -140,7 +140,7 @@ module se30_machine #(
   output [23:0] rgb,
   output [63:0] dbg_card,                       // the IIcx card's instrument (nubus_tfb's dbg)
   input   [9:0] dbg_tr_addr,                    // the IIcx board trace (plan 14.3 step 6): entry to read ...
-  output [63:0] dbg_tr_data,                    // ... the entry, a clock later; MacSE30.sv's PCRT
+  output [63:0] dbg_tr_data,                    // ... the entry, a clock later; MacII.sv's PCRT
   output  [9:0] dbg_tr_wptr,                    // ... the next entry written (the oldest, once wrapped)
   output        hsync_n,
   output        vsync_n,
@@ -155,7 +155,7 @@ module se30_machine #(
   input  [10:0] ps2_key,
   input  [24:0] ps2_mouse,
   input  [32:0] timestamp,
-  // the RTC's host port, for persistent PRAM (plan 13.2: MacSE30.sv's se30_pram)
+  // the RTC's host port, for persistent PRAM (plan 13.2: MacII.sv's se30_pram)
   input         pram_h_we,
   input   [7:0] pram_h_addr,
   input   [7:0] pram_h_wdata,
@@ -430,7 +430,7 @@ module se30_machine #(
   // the address through, until the ROM drives it.
   assign      hmmu_24     = CPU020 && !via2_pb_pin[3];
   // the IIcx: Shut Down drives /POWEROFF low and the supply goes off 2 ms
-  // later (Guide ch. 6) - MacSE30.sv acts on it; on the SE/30 PB2 reaches
+  // later (Guide ch. 6) - MacII.sv acts on it; on the SE/30 PB2 reaches
   // only the PDS
   assign      poweroff_req = IICX && via2_pb_oe[2] && !via2_pb_out[2];               // PB0 is CDIS* (plan 4.x's table, 1.16): an input reads its pull-up
   assign overlay   = via1_pa_pin[4];

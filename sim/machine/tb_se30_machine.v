@@ -40,7 +40,7 @@
 //   clk_sys 31.3344 MHz and clk_mem 94.0032 MHz from one time base, 3:1,
 //   and clk_mem's three phase-shifted copies (the chip's clock, the two
 //   read captures),
-//   as the PLL gives them; phi1/phi2 as MacSE30.sv makes them.  The
+//   as the PLL gives them; phi1/phi2 as MacII.sv makes them.  The
 //   board's pin delays are sim/sdram/tb_se30_sdram.v's defaults, where
 //   they are explained; the read-capture training runs before the machine
 //   leaves reset, as on the board.

@@ -214,13 +214,13 @@ localparam CONF_STR = {
 	"MACSE30;;",
 `endif
 	"-;",
-	"S6,DSKIMGMO*,Mount Internal Floppy;",
+	"S6,DSKIM*DC*MO*,Floppy 1;",
 `ifdef SE30_EXT_DRIVE
-	"S8,DSKIMGMO*,Mount External Floppy;",
+	"S8,DSKIM*DC*MO*,Floppy 2;",
 `endif
 	"-;",
-	"SC0,IMGVHD,Mount SCSI-0;",
-	"SC1,IMGVHD,Mount SCSI-1;",
+	"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
+	"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
 `ifndef SE30_NO_CDROM
 	"SC4,ISOTO*,Mount CD-ROM;",
 `endif

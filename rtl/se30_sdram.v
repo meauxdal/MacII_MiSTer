@@ -74,7 +74,7 @@
 //   source - both tried), and a fabric register would trade the cell's
 //   characterised delay for a placed one.  The phases assume no input
 //   delay chain on SDRAM_DQ: MacSE30.qsf pins the chains to zero and
-//   MacSE30.sdc keeps the capture out of the fitter's hands, because a
+//   MacII.sdc keeps the capture out of the fitter's hands, because a
 //   fitter asked to meet both captures at every corner can meet neither
 //   and would move the chains to try (compile 6's fitter had 1.5-2.5 ns
 //   of chain on the DQ pins, tuning one capture as far as it could go).
@@ -96,7 +96,7 @@
 //              trace) 10.5 ns after the launch edge to (that delay + a
 //              period + tOH 2.5) 17.1 ns after it
 //    8, 9      captured in the I/O cell (dq_q) on clk_cap: A 14.6 ns after
-//              the launch edge, B 12.6.  MacSE30.sdc states the capture as
+//              the launch edge, B 12.6.  MacII.sdc states the capture as
 //              a two-cycle setup multicycle on dq_q from the chip's clock,
 //              for either capture clock; the default hold check that comes
 //              with it is the real one (the next word's arrival)
@@ -203,7 +203,7 @@
 //   the machine's resets do not repeat it.
 //
 // THE RAW EXPERIMENT PORT (raw_*, plan 3.8 item 19, 2026-09-27)
-//   An instrument, not a path the machine uses: the JTAG poke (MacSE30.sv,
+//   An instrument, not a path the machine uses: the JTAG poke (MacII.sv,
 //   scripts/read_probes.tcl) drives it while the machine is held in reset,
 //   to measure how the board's chip takes a write mask on the clocks after
 //   a WRITE command - the question compile 9 left (THE WRITE above).  One
@@ -450,7 +450,7 @@ module se30_sdram #(
   // data are the kernel's address adder and the beat engine's byte
   // routing, 15 ns of logic (the first compile: 12 levels, -5.7 ns against
   // the 10.6 ns single-cycle window between the related clocks), and the
-  // second edge gives them 21 ns.  MacSE30.sdc says so with a two-cycle
+  // second edge gives them 21 ns.  MacII.sdc says so with a two-cycle
   // multicycle on exactly these xs_* registers.  phi is the top's clk_sys
   // toggle; its own crossing is a register-to-register hop.
   reg        phi_q, phi_qq;

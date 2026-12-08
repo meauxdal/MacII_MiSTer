@@ -19,7 +19,7 @@ Sources: A/UX installation guides and release notes in `RetroDocs/apple/bitsaver
 
 - **CPU:** the SE/30 kernel with `CPU020`: CPU type "10", so the 68030 PMMU (`TG68K_PMMU_030.vhd`) is still synthesized, but every CpID 0 opcode takes the F-line (`TG68KdotC_Kernel.vhd:9121-9131`), as a II with the AMU does. The HMMU (`rtl/hmmu.v`, inside `rtl/tg68k/tg68k.v:221-232`) maps 24-bit addresses when VIA2 PB3 is low.
 - **FPU:** the SE/30's cycle-level MC68882 (`rtl/fpu/se30_fpu.v`) on the coprocessor interface; it identifies as a 68882 (FSAVE idle $1F38, busy $1FD4).
-- **RAM:** pinned to 8 MB for `CPU020` (`MacSE30.sv:507`), since the HMMU addresses 24 bits.
+- **RAM:** pinned to 8 MB for `CPU020` (`MacII.sv:507`), since the HMMU addresses 24 bits.
 - **NuBus:** six slots ($9-$E) on the IIcx NuChip model (`iicx_nuchip.v`): empty slots time out after 256 NuBus clocks and bus-error; slot $9 holds the Toby card (or High-Res / 8*24), its IRQ on VIA2.
 - **SCSI:** db0's 53C80 and GLUE paths (`se30_scsi.v`, `se30_ncr53c80.v`; DRQ on VIA2 CA2). The same stack runs A/UX on db0's SE/30, and NetBSD 11.1 on our IIx.
 

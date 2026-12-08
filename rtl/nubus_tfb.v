@@ -97,7 +97,7 @@ module nubus_tfb #(
   input             sc_valid,
   input      [31:0] sc_data,
 
-  // the board instrument (plan 14.3 step 6; MacSE30.sv's PCRD): the last
+  // the board instrument (plan 14.3 step 6; MacII.sv's PCRD): the last
   // four bytes written to register 15 as the bus carried them (newest in
   // the low byte), the register and RAMDAC write counts, the last register
   // written, the resets seen, the depth as written and as scanned
