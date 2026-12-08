@@ -170,6 +170,8 @@ localparam CONF_STR = {
 `ifdef SE30_EXT_DRIVE
 	"S8,DSKIM*DC*MO*,Floppy 2;",
 `endif
+	// Taken at mount, like the tab on a real disk: remount to change it.
+	"O[13],Floppy Write Protect,Off,On;",
 	"-;",
 	"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
 	"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
@@ -541,7 +543,8 @@ wire [31:0] sc_data;
 wire [15:0] dk_wdata, dk_rdata;
 wire [15:0] ld_dbg, en_dbg;
 // writing (GCR and MFM): the drive's recording and arcs, the
-// decoder and the SD writer; a disk is protected only when mounted read-only
+// decoder and the SD writer; a disk is protected when mounted read-only or
+// with the OSD's Floppy Write Protect on (both latched at mount)
 wire        disk_wprot = flp_readonly;
 wire        trk_we, trk_wbit, arc_done, arc_side, arc_whole;
 wire [17:0] trk_cells, arc_start, arc_end;
@@ -641,7 +644,7 @@ assign wr_dbg       = 32'd0;
 se30_flp_loader flp_loader
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[0]), .img_size(img_size), .img_readonly(img_readonly),
+	.img_mounted(img_mounted[0]), .img_size(img_size), .img_readonly(img_readonly | status[13]),
 	.sd_lba(flp_sd_lba), .sd_rd(sd_rd[0]), .sd_ack(sd_ack[0]),
 	.sd_buff_addr(sd_buff_addr[7:0]), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
 	.mem_req(ld_req), .mem_addr(ld_addr), .mem_wdata(ld_wdata), .mem_ack(ld_ack),
@@ -708,7 +711,7 @@ generate if (EXT_DRIVE) begin : ext   // the external drive's chain (the option 
 se30_flp_loader #(.BASE(EXT_FLOPPY_BASE)) flp2_loader
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[1]), .img_size(img_size), .img_readonly(img_readonly),
+	.img_mounted(img_mounted[1]), .img_size(img_size), .img_readonly(img_readonly | status[13]),
 	.sd_lba(flp2_sd_lba), .sd_rd(sd_rd[1]), .sd_ack(sd_ack[1]),
 	.sd_buff_addr(sd_buff_addr[7:0]), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
 	.mem_req(ld2_req), .mem_addr(ld2_addr), .mem_wdata(ld2_wdata), .mem_ack(ld2_ack),
