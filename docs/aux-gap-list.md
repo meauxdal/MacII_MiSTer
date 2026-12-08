@@ -25,11 +25,40 @@ Sources: A/UX installation guides and release notes in `RetroDocs/apple/bitsaver
 
 ## Gaps, by how much they block A/UX
 
-1. **68851 PMMU (blocking).** Nothing answers CpID 0, so the ROM finds no PMMU and A/UX refuses to start. The 030 MMU in the kernel covers most of it (TC, CRP, SRP, table walks, PMOVE, PFLUSH, PTEST, PLOAD, the ATC). Missing for a 68851: the CpID 0 opcodes reaching the MMU under `CPU020`; the HMMU switched off when the 68851 is fitted (the AMU socket holds the 68851); the 68851-only registers (PCSR, CAL, VAL, SCC, AC, BAD0-7, BAC0-7, DRP; the PMMU file says they were dropped as unused on the Amiga, `TG68K_PMMU_030.vhd:132`) and instructions (PVALID, PBcc, PDBcc, PScc, PTRAPcc, PSAVE, PRESTORE, PFLUSHR, PFLUSHS); no TT0/TT1 on a 68851 (an F-line or ignore, to be checked). Which of these A/UX actually uses is unknown: find out from Snow before writing them. Proposal: a runtime OSD option, "MMU: AMU / 68851", in the one MACII RBF (the logic is already in the build, so it should cost little area).
+1. **68851 PMMU (blocking).** Nothing answers CpID 0, so the ROM finds no PMMU and A/UX refuses to start. The 030 MMU in the kernel covers most of it (TC, CRP, SRP, table walks, PMOVE, PFLUSH, PTEST, PLOAD, the ATC). Missing for a 68851: the CpID 0 opcodes reaching the MMU under `CPU020`; the HMMU switched off when the 68851 is fitted (the AMU socket holds the 68851); the 68851-only registers (PCSR, CAL, VAL, SCC, AC, BAD0-7, BAC0-7, DRP; the PMMU file says they were dropped as unused on the Amiga, `TG68K_PMMU_030.vhd:132`) and instructions (PVALID, PBcc, PDBcc, PScc, PTRAPcc, PSAVE, PRESTORE, PFLUSHR, PFLUSHS); no TT0/TT1 on a 68851 (an F-line or ignore, to be checked). The Snow trace (below) settles which of these A/UX uses: few of them. Proposal: a runtime OSD option, "MMU: AMU / 68851", in the one MACII RBF (the logic is already in the build, so it should cost little area).
 2. **RAM above 8 MB (not blocking).** Needs the 68851 with the universal ROM; the Rev B ROM must stay at 8 MB (MAME's note). With the 68851 option on and boot0 the universal ROM, offer 16/32/64 MB as the IIcx build does, clamped to the SDRAM module.
 3. **68881 identity (not blocking, accuracy).** A/UX also supports the 68882 (it runs on the IIx), so this does not stop the test, but the II's FPU is a 68881: FSAVE frames $1F18 (idle) and $1FB4 (busy), and no 68882 concurrency. A `FPU881` parameter in `se30_fpu.v` under `CPU020`. Worth doing before calling the 020 "proven", because A/UX's context switch FSAVEs and FRESTOREs the frame on every process switch.
 4. **68020 paths A/UX exercises (unknown until it runs).** Bus errors from the MMU on a 68020 (format $A/$B frames, SSW, data output buffer), instruction restart through RTE, MOVES, CAS/CAS2, cpSAVE/cpRESTORE of the FPU across a page fault. These are the 020 bugs the test is meant to find; each crash gets a bench in `sim/cpu020` and a line in the component map.
 5. **NuBus and SCSI (expected to work; verify).** Empty-slot timeouts, slot IRQs and the 53C80 are db0's and proven under A/UX on the SE/30 and NetBSD on our IIx. Verify on the IIx first. Open: Toby card SDRAM timing (`TOBY_SDRAM`, clk_mem hold −0.547 ns at A02).
+
+## 68851 scope (Snow trace, 2026-12-07)
+
+How it was taken: our Snow fork's headless runner (`mac-tests/runner`, `RUNNER_PMMU=1`, 8 MB, the Mac II v2 ROM `9779D2C4`, the Macintosh II Video Card in slot 9, the unmodified `AUX_3_1_1GB` image at SCSI 0), with a temporary hook that logs every CpID 0 instruction (the F000 group, and any CpID 0 opcode that takes the F-line) and the descriptor type of every table the walk reads. Not committed to Snow. In about 2.4 billion cycles the ROM boots, System 7.0.1 starts A/UX Startup, the kernel takes over at about 560 M cycles and runs to `init` (Snow then shows "INIT: Command is respawning too rapidly", a Snow-side issue). That covers the ROM, Mac OS, the A/UX kernel's MMU setup and some 3500 context switches; not the A/UX Finder. A second run on the image the first one left dirty stopped in A/UX Startup's fsck, so use a fresh copy each time.
+
+Every form that ran (68851 encoding; n = count in the clean run):
+
+| Who | Opcode / ext | Instruction | n | 030 PMMU today |
+|---|---|---|---|---|
+| ROM | F008 4200 | PMOVE TC,A0 (the PMMU probe, $40803B06) | 1 | **F-line**: An is not a 030 PMOVE mode |
+| ROM | F000 4000 | PMOVE D0,TC | 705 | **F-line**: Dn |
+| ROM | F01F 4C00 | PMOVE (A7)+,CRP | 352 | **F-line**: (An)+ |
+| ROM / Mac OS | F028 4000, 4200, 4E00 | PMOVE (d16,A0),TC; PMOVE TC,(d16,A0); PMOVE CRP,(d16,A0) | 2329, 2, 1 | ok |
+| Mac OS / kernel | F010 4C00, F012 4C00, F010 4200, F010 4800 | PMOVE (A0),CRP; (A2),CRP; TC,(A0); (A0),SRP | 1169, 3543, 1, 1 | ok |
+| kernel | F017 4000 | PMOVE #imm,TC | 1 | **F-line**: immediate |
+| kernel | F010 0A00 | PMOVE TT0,(A0): the kernel's 030 probe | 1 | **must become F-line** with the 68851 (Snow traps it, and the kernel then takes its 68851 path) |
+| kernel | F000 2400 | PFLUSHA | 173 | ok |
+| kernel | F000 3494 | PFLUSHS #4,#4 (mode 101) | 1415 | **F-line**: 68851-only mode |
+| kernel | F010 3893 | PFLUSH #3,#4,(A0) | 1680 | ok |
+| kernel | F010 3CF5 | PFLUSHS #5,#7,(A0) (mode 111) | 3543 | **F-line**: 68851-only mode |
+| kernel | F010 A000 | PFLUSHR (A0) | 49 | **F-line**: 68851-only |
+| kernel | F010 9D08 | PTESTW D0,(A0),#7,A0 | 6715 | ok (FC from Dn, level 7, A-register return) |
+| kernel | F011 6200 | PMOVE PSR,(A1) (same encoding as MMUSR) | 6715 | ok; PSR $0203 after the PTEST (M, 3 levels), the same bits as the 030's MMUSR |
+
+Register values: the ROM's 24-bit mode TC $80F84500 (32K pages, IS 8, 4/5 index bits) with CRP $7FFF0202_40800050 (tables in ROM); Mac OS's SwapMMUMode also loads TC $02024080 (E=0, so never checked); the kernel loads SRP $007F0202_0015B000, then TC $82C07760 (E, SRE, 4K pages, IS 0, TIA/TIB/TIC 7/7/6), and a CRP per process ($007F0002_xxxxxx00). Both root pointers have the 68851's SG bit (bit 9) set, which the 030 PMMU clears as reserved: harmless, as SG only marks ATC entries as shared, and with no shared entries PFLUSHS is PFLUSH. Every table walked is short format (DT=2, 4-byte descriptors) at every level: no long-format tables.
+
+Never used: CAL, VAL, SCC, AC, BAD0-7, BAC0-7, DRP, PCSR, PVALID, PBcc, PDBcc, PScc, PTRAPcc, PSAVE, PRESTORE, PLOAD. Not captured: the value the ROM puts in MMUType ($0CB1), since the hook can't read RAM; the probe at $40803B06 is where the ROM decides.
+
+So step 2 is a small delta on the 030 PMMU, all gated by the "68851" option under `CPU020`: let CpID 0 general ops (the F000 group only; other CpID 0 forms stay F-line) reach the PMMU; accept PMOVE with Dn and An (TC, PSR; 32-bit and smaller registers), (An)+ and #imm; accept PFLUSH modes 101 and 111 as their non-S twins, with bit 8 as the fourth mask bit; PFLUSHR as an 8-byte EA read plus a full ATC flush (no root pointer cache to model); F-line on the TT0/TT1 PMOVEs; switch the HMMU off. Then step 4 of the gaps above, 68020 bus-error restart under the MMU, is what A/UX tests next: the kernel takes page faults from this point on.
 
 ## Runs
 
@@ -39,7 +68,7 @@ Sources: A/UX installation guides and release notes in `RetroDocs/apple/bitsaver
 ## Proposed order
 
 0. **A/UX on the IIx (no RTL).** `MacIIx.qpf` A00 already boots 7.5.3 and NetBSD; A/UX there checks NuBus, SCSI, VIA2 and video on the II-family board with the proven 030 before the 020 is in the picture. Needs media (below).
-1. **Trace A/UX on Snow's Mac II with a 68851** (no RTL): log every CpID 0 opcode and PMMU register A/UX and the ROM use, and how the ROM sets MMUType. This fixes the 68851 scope.
+1. **Trace A/UX on Snow's Mac II with a 68851** (no RTL): log every CpID 0 opcode and PMMU register A/UX and the ROM use, and how the ROM sets MMUType. This fixes the 68851 scope. Done 2026-12-07: see "68851 scope" above (MMUType's value still open).
 2. **68851 under `CPU020`** as an OSD option, with a `sim/cpu020` bench for each instruction and register from step 1, plus an MMU fault/restart bench on the 020.
 3. **RAM above 8 MB** with the 68851 and the universal ROM.
 4. **68881 identity** in `se30_fpu.v`.
