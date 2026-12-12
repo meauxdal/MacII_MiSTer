@@ -92,7 +92,7 @@ set_global_assignment -name VERILOG_MACRO "MACII=1"
 # with the IIx's identity lines (VIA1 PA6, VIA2 PB3 low), menu name MACIIX.
 #set_global_assignment -name VERILOG_MACRO "MACIIX=1"
 # Toby VRAM backed by SDRAM (prototype, 845ae1e); BRAM is the default backend.
-#set_global_assignment -name VERILOG_MACRO "TOBY_SDRAM=1"
+set_global_assignment -name VERILOG_MACRO "TOBY_SDRAM=1"
 # SE30_PLAN.md 3.8 item 18: the SDRAM read capture is timed at chain zero
 # (the phases were placed with no input delay chain); the fitter would
 # otherwise tune the chains for a capture it cannot see (MacII.sdc)
