@@ -111,6 +111,13 @@
 //   the dialog in progress.
 //
 // FSAVE AND FRESTORE (UM 6.4, 7.5.3, 7.5.4.6-7.5.4.7; plan 8.9.3 - item 7c)
+//   MC68881UM figures 6-4/5, table 6-6: use revision $1F for both.
+//   M68881 selects $18/$B4 instead of $38/$D4. Its idle frame omits
+//   words 2-9 below. Its opaque busy frame uses that space for either
+//   the dialog or the suspended APU, never both. No CU overlap on this
+//   model: let a queued instruction reach the APU before requesting a
+//   checkpoint. A pending command or condition still fits in the BIU.
+//   The following numbering and format words describe the MC68882.
 //   The save CIR read answers by phase: $0038 (null) until a command or
 //   condition word has been accepted since the reset or a null restore
 //   (8.6.14 item 28); $0138 (come again) while the APU runs, latching a save
@@ -159,7 +166,8 @@ module se30_fpu #(
   parameter CVT_HEX   = "ucode.cvt.hex",    // the CU's conversion times (7e-3, plan 8.9.7)
   parameter CVSEL_HEX = "ucode.cvsel.hex",  // ... which of them an entry uses
   parameter FAST      = 0,                  // 1: the IIxx - no 68882 times: the APU's waits and pad, the CU's moves, conversions and holds
-  parameter TADJ_HEX  = "ucode.tadj.hex"    // the APU's clocks' adjustment (8.9.7)
+  parameter TADJ_HEX  = "ucode.tadj.hex",    // the APU's clocks' adjustment (8.9.7)
+  parameter [0:0] M68881 = 1'b0
 ) (
   input             clk,
   input             ce,            // C16M: the FPU clock's rising edge is the clk edge with ce
@@ -229,9 +237,22 @@ module se30_fpu #(
   reg  [191:0] rs_ctx;
   reg  [63:0] rs_t;
   reg  [79:0] rs_exop;
-  wire [5:0]  f_n = fbz ? 6'd53 : 6'd14;
+  localparam [7:0] IDLE_SIZE = M68881 ? 8'h18 : 8'h38;
+  localparam [7:0] BUSY_SIZE = M68881 ? 8'hB4 : 8'hD4;
+  localparam [15:0] IDLE_FMT = {8'h1F, IDLE_SIZE}, BUSY_FMT = {8'h1F, BUSY_SIZE};
+  wire [5:0] f_n = fbz ? BUSY_SIZE[7:2] : IDLE_SIZE[7:2];
 
-  // {T index, longword 0-2} of busy-frame longword k (16-48)
+  // Busy 881 word 1 bit 0 selects a checkpoint. Words 2-40 then
+  // hold context and T0-T10. Otherwise 2-9 hold the interrupted dialog
+  // and 10-40 are unused. Both layouts end with the same five words.
+  reg rs_checkpoint;
+  wire checkpoint = rs_on ? rs_checkpoint : apu_susp;
+  wire f_dialog = !M68881 || (fbz && !checkpoint);
+  wire f_context = fbz && (!M68881 || checkpoint);
+  localparam [5:0] CTX_FIRST = M68881 ? 6'd2 : 6'd10;
+  localparam [5:0] T_FIRST = M68881 ? 6'd8 : 6'd16;
+
+  // {T index, longword 0-2} of busy-frame longword k
   function [5:0] tsplit;
     input [5:0] k;
     reg   [5:0] r;
@@ -239,7 +260,7 @@ module se30_fpu #(
     begin
       tsplit = 6'd0;
       for (i = 0; i < 11; i = i + 1) begin
-        r = k - 6'd16 - 3 * i;
+        r = k - T_FIRST - 3 * i;
         if (r < 6'd3) tsplit = {i[3:0], r[1:0]};
       end
     end
@@ -690,37 +711,45 @@ module se30_fpu #(
   wire f_initial = (bst == B_PCW) || (bst == B_OPW) || (bst == B_DREG) || (bst == B_CRW) ||
                    (bst == B_MDREG) || (bst == B_MPRIM) || (bst == B_RSEL) || (bst == B_MMW);
   wire f_rdpend  = (bst == B_OPR) || (bst == B_CRR) || (bst == B_MMR);
+  // Only these dialog states can be reconstructed from idle BIU flags.
+  // Keep partial transfers (including multiword outputs) in a busy frame.
+  wire fits_idle = bst == B_IDLE || bst == B_CMD || bst == B_COND || bst == B_PV;
+  wire save_busy = apu_susp || (M68881 ? !fits_idle : f_initial);
   wire f_wrpend  = (bst == B_OPW) || (bst == B_DREG) || (bst == B_MDREG) || (bst == B_CRW) ||
                    (bst == B_MMW);
   wire [2:0] f_code = (bst == B_CMD)  ? 3'b011 : (bst == B_COND) ? 3'b001 :
                       f_wrpend        ? 3'b100 : f_rdpend        ? 3'b110 : 3'b111;
-  // the BIU flags (Figure 6-6): the CU's bits and 15-0 as WinUAE writes them
-  wire [31:0] f_flags = {bst == B_PV, f_code, !pend, !f_rdpend, 2'b00,
-                         (bst == B_OPR) ? 4'hF : 4'h0, 4'hE, 16'hFFFF};
+  // BIU flags (Figure 6-6). Read the absent CU fields as ones on the 881.
+  wire [31:0] f_flags = {bst == B_PV, f_code, !pend, !f_rdpend, M68881 ? 2'b11 : 2'b00,
+                         (bst == B_OPR) ? 4'hF : 4'h0, M68881 ? 4'hF : 4'hE, 16'hFFFF};
   wire [95:0] f_slot  = (bst == B_OPW || cu_v || cu_st) ? opnd : (bst == B_MMW) ? {mm_buf, 16'd0} : obuf;
   // longword 8: the CU's moves (7e-2) - the held effect, a move's PC
   // awaited, the dialog the CU's store
   wire [31:0] f_mv    = {hv, h_ccv, h_iarv, mv_pcw, cu_st, take_cst, 6'd0, h_cc, h_exc, h_aexc};
   wire [31:0] f_ctl   = {bst, pc_next, n_long, i_long, st_ca0, st_special, cr_mask, take_fline,
                          mm_mask, cu_v, cu_pcv, pc_apu, take_hold};
-  wire [191:0] f_apu  = {apu_susp, ctx_q, 28'd0};
+  // A checkpoint can also interrupt a store conversion or a pending
+  // response. Keep its BIU state in the spare bits of the APU context.
+  wire [27:0] f_resume = {bst, pc_next, pc_apu, st_special, take_prim};
+  wire [191:0] f_apu  = {apu_susp, ctx_q, M68881 ? f_resume : 28'd0};
+  wire [15:0] f_extra = fbz ? {15'd0, apu_susp} : 16'hFFFF;
   reg  [31:0] f_lw;                // longword fk of the frame being saved
   always @* begin
     f_lw = 32'd0;
-    if (fk == 6'd1)                          f_lw = {img, 16'd0};
-    else if (fk >= 6'd2 && fk <= 6'd4)       f_lw = f_slot[95 - 32 * (fk - 6'd2) -: 32];
-    else if (fk == 6'd5)                     f_lw = f_ctl;
-    else if (fk == 6'd6)                     f_lw = {take_prim, cu_cmd};
-    else if (fk == 6'd7)                     f_lw = cu_iar;
-    else if (fk == 6'd8)                     f_lw = f_mv;
-    else if (fk == 6'd9)                     f_lw = h_iar;
+    if (fk == 6'd1)                          f_lw = {img, M68881 ? f_extra : 16'd0};
+    else if (f_dialog && fk >= 6'd2 && fk <= 6'd4)       f_lw = f_slot[95 - 32 * (fk - 6'd2) -: 32];
+    else if (f_dialog && fk == 6'd5)                     f_lw = f_ctl;
+    else if (f_dialog && fk == 6'd6)                     f_lw = {take_prim, cu_cmd};
+    else if (f_dialog && fk == 6'd7)                     f_lw = cu_iar;
+    else if (f_dialog && fk == 6'd8)                     f_lw = f_mv;
+    else if (f_dialog && fk == 6'd9)                     f_lw = h_iar;
     else if (fk == f_n)                      f_lw = f_flags;
     else if (fk == f_n - 6'd1)               f_lw = (bst == B_OPR) ? st_long : 32'd0;
     else if (fk == f_n - 6'd4)               f_lw = {dbg_exop[79:64], 16'd0};
     else if (fk == f_n - 6'd3)               f_lw = dbg_exop[63:32];
     else if (fk == f_n - 6'd2)               f_lw = dbg_exop[31:0];
-    else if (fbz && fk >= 6'd10 && fk <= 6'd15) f_lw = f_apu[191 - 32 * (fk - 6'd10) -: 32];
-    else if (fbz && fk >= 6'd16 && fk <= 6'd48)
+    else if (f_context && fk >= CTX_FIRST && fk < T_FIRST) f_lw = f_apu[191 - 32 * (fk - CTX_FIRST) -: 32];
+    else if (f_context && fk >= T_FIRST && fk < f_n - 6'd4)
       f_lw = (f_ts[1:0] == 2'd0) ? x_tq[85:54] : (f_ts[1:0] == 2'd1) ? x_tq[53:22] : {x_tq[21:0], 10'd0};
   end
 
@@ -839,11 +868,11 @@ module se30_fpu #(
         pend <= 1'b0; pend_rep <= 1'b0; used <= 1'b0;
         rst_cnt <= 4'd8;
         cu_clear;
-      end else if (din[31:16] == 16'h1F38 || din[31:16] == 16'h1FD4) begin
+      end else if (din[31:16] == IDLE_FMT || din[31:16] == BUSY_FMT) begin
         restore_rd <= din[31:16];
-        rs_on <= 1'b1; fbz <= din[23]; fk <= 6'd1;
+        rs_on <= 1'b1; fbz <= din[31:16] == BUSY_FMT; fk <= 6'd1;
       end else
-        restore_rd <= 16'h0238;
+        restore_rd <= {8'h02, IDLE_SIZE};
     end
   endtask
 
@@ -1017,7 +1046,7 @@ module se30_fpu #(
       // A held move effect is applied first, and a CU write lands first.
       if (cu_v && apu_idle && !pend && !sv_req && !sv_on && !rs_on && bst != B_PCW &&
           !hv && !fpb_we && cv_rdy && cu_v_q &&
-          !(cs && (a[4:1] == 4'b0010 || a[4:1] == 4'b0011))) begin
+          !(cs && ((a[4:1] == 4'b0010 && !M68881) || a[4:1] == 4'b0011))) begin
         if (ce && ho_el != 8'hFF) ho_el <= ho_el + 8'd1;
         if (ho_el >= ho_need) begin
           if (cu_cmd[15:13] != 3'd0 || cv_srcok)
@@ -1042,7 +1071,7 @@ module se30_fpu #(
           // -- a frame in transit: its operand accesses; a save read is the
           //    nested FSAVE of 7.5.4.6; AB ends it; the rest are ignored
           if (rw && a[4:1] == 4'b0000)      rdata[31:16] = 16'h0802;
-          else if (rw && a[4:1] == 4'b0010) rdata[31:16] = 16'h0238;
+          else if (rw && a[4:1] == 4'b0010) rdata[31:16] = {8'h02, IDLE_SIZE};
           else if (rw && a[4:1] == 4'b0011) rdata[31:16] = restore_rd;
           else if (!rw && a[4:1] == 4'b0011) restore_start;
           else if (!rw && a[4:1] == 4'b0001) begin
@@ -1068,44 +1097,62 @@ module se30_fpu #(
               fk <= fk - 6'd1; fwait <= 2'd3;
             end
           end else if (x_opr && !rw && rs_on) begin               // FRESTORE: lowest first
-            if (fk == 6'd1)                           rs_img <= din[31:16];
-            else if (fk >= 6'd2 && fk <= 6'd4)        rs_slot <= {rs_slot[63:0], din};
-            else if (fk == 6'd5)                      rs_ctl <= din;
-            else if (fk == 6'd6)                      begin rs_take <= din[31:16]; rs_cucmd <= din[15:0]; end
-            else if (fk == 6'd7)                      rs_iar <= din;
-            else if (fk == 6'd8)                      rs_mv <= din;
-            else if (fk == 6'd9)                      h_iar <= din;
+            if (fk == 6'd1) begin
+              rs_img <= din[31:16];
+              rs_checkpoint <= fbz && din[0];
+            end else if (f_dialog && fk >= 6'd2 && fk <= 6'd4)        rs_slot <= {rs_slot[63:0], din};
+            else if (f_dialog && fk == 6'd5)                      rs_ctl <= din;
+            else if (f_dialog && fk == 6'd6)                      begin rs_take <= din[31:16]; rs_cucmd <= din[15:0]; end
+            else if (f_dialog && fk == 6'd7)                      rs_iar <= din;
+            else if (f_dialog && fk == 6'd8)                      rs_mv <= din;
+            else if (f_dialog && fk == 6'd9)                      h_iar <= din;
             else if (fk == f_n - 6'd4)                rs_exop[79:64] <= din[31:16];
             else if (fk == f_n - 6'd3)                rs_exop[63:32] <= din;
             else if (fk == f_n - 6'd2)                rs_exop[31:0] <= din;
-            else if (fbz && fk >= 6'd10 && fk <= 6'd15) rs_ctx <= {rs_ctx[159:0], din};
-            else if (fbz && fk >= 6'd16 && fk <= 6'd48) begin
+            else if (f_context && fk >= CTX_FIRST && fk < T_FIRST) rs_ctx <= {rs_ctx[159:0], din};
+            else if (f_context && fk >= T_FIRST && fk < f_n - 6'd4) begin
               if (f_ts[1:0] == 2'd0)      rs_t[63:32] <= din;
               else if (f_ts[1:0] == 2'd1) rs_t[31:0] <= din;
               else begin x_twe <= 1'b1; x_ta <= f_ts[5:2]; x_td <= {rs_t, din[31:10]}; end
             end
             if (fk == f_n) begin                                  // the BIU flags: reinstate
               rs_on <= 1'b0;
-              bst <= rs_ctl[31:27]; pc_next <= rs_ctl[26:22];
-              n_long <= rs_ctl[21:20]; i_long <= rs_ctl[19:18];
-              st_ca0 <= rs_ctl[17]; st_special <= rs_ctl[16]; cr_mask <= rs_ctl[15:13];
-              take_fline <= rs_ctl[12]; mm_mask <= rs_ctl[11:4];
-              cu_v <= rs_ctl[3]; cu_pcv <= rs_ctl[2]; pc_apu <= rs_ctl[1]; take_hold <= rs_ctl[0];
-              cv_rest <= 1'b1;                                    // (its conversion was spent, 7e-3)
-              cu_cmd <= rs_cucmd; cu_iar <= rs_iar;
-              {hv, h_ccv, h_iarv, mv_pcw, cu_st, take_cst} <= rs_mv[31:26];
-              mv_el <= 8'hFF;                                     // (a store's conversion was spent)
-              h_cc <= rs_mv[19:16]; h_exc <= rs_mv[15:8]; h_aexc <= rs_mv[7:0];
-              take_prim <= rs_take; img <= rs_img; cmd <= rs_img; pred <= rs_img[5:0];
-              if (rs_ctl[31:27] == B_OPW || rs_ctl[3] || rs_mv[27]) opnd <= rs_slot;
-              else if (rs_ctl[31:27] == B_MMW) mm_buf <= rs_slot[95:16];
-              else                             x_obuf_we <= 1'b1;
+              img <= rs_img; cmd <= rs_img; pred <= rs_img[5:0];
+              if (!f_dialog) begin
+                // No CU image. Reconstruct pending requests from Table 6-4,
+                // never from staging registers left by a previous restore.
+                cu_clear;
+                take_prim <= 16'h1D0D;
+                if (f_context)
+                  {bst, pc_next, pc_apu, st_special, take_prim} <= rs_ctx[27:0];
+                else if (din[31]) bst <= B_PV;
+                else case (din[30:28])
+                  3'b011: bst <= B_CMD;
+                  3'b001: bst <= B_COND;
+                  default: bst <= B_IDLE;
+                endcase
+              end else begin
+                bst <= rs_ctl[31:27]; pc_next <= rs_ctl[26:22];
+                n_long <= rs_ctl[21:20]; i_long <= rs_ctl[19:18];
+                st_ca0 <= rs_ctl[17]; st_special <= rs_ctl[16]; cr_mask <= rs_ctl[15:13];
+                take_fline <= rs_ctl[12]; mm_mask <= rs_ctl[11:4];
+                cu_v <= rs_ctl[3]; cu_pcv <= rs_ctl[2]; pc_apu <= rs_ctl[1]; take_hold <= rs_ctl[0];
+                cv_rest <= 1'b1;                                    // (its conversion was spent, 7e-3)
+                cu_cmd <= rs_cucmd; cu_iar <= rs_iar;
+                {hv, h_ccv, h_iarv, mv_pcw, cu_st, take_cst} <= rs_mv[31:26];
+                mv_el <= 8'hFF;                                     // (a store's conversion was spent)
+                h_cc <= rs_mv[19:16]; h_exc <= rs_mv[15:8]; h_aexc <= rs_mv[7:0];
+                take_prim <= rs_take;
+                if (rs_ctl[31:27] == B_OPW || rs_ctl[3] || rs_mv[27]) opnd <= rs_slot;
+                else if (rs_ctl[31:27] == B_MMW) mm_buf <= rs_slot[95:16];
+                else                             x_obuf_we <= 1'b1;
+              end
               x_exop_we <= 1'b1;
               pend <= !din[27] && (fpu_trapvec(fpsr, fpcr) != 8'd0);
               pend_vec <= fpu_trapvec(fpsr, fpcr);
               pend_rep <= 1'b0;
               mm_have <= 1'b0; mm_step <= 2'd0; used <= 1'b1; kill <= 1'b0;
-              if (fbz && rs_ctx[191]) begin ctx_we <= 1'b1; go_pend <= 1'b1; end
+              if (f_context && rs_ctx[191]) begin ctx_we <= 1'b1; go_pend <= 1'b1; end
             end else
               fk <= fk + 6'd1;
           end
@@ -1124,7 +1171,7 @@ module se30_fpu #(
                     rdata[31:16] = {8'h1C, pend_vec};
                     take_prim <= {8'h1C, pend_vec}; take_fline <= 1'b0;
                     pend_rep <= 1'b1; bst <= B_TAKE;
-                  end else if (mi != 2'd0 || cu_hold ||
+                  end else if ((M68881 && !apu_idle) || mi != 2'd0 || cu_hold ||
                                (hv && apu_idle && (!pend || c_opclass[2:1] == 2'b10)))
                     // the CU busy with a move in, reading FPm for this one,
                     // or (a): it waits; a held effect about to apply
@@ -1293,15 +1340,18 @@ module se30_fpu #(
             4'b0010: begin                                        // save: FSAVE by phase
               dead <= 1'b0;
               if (!used)
-                rdata[31:16] = 16'h0038;                          // reset phase: null
+                rdata[31:16] = {8'h00, IDLE_SIZE};                  // reset phase: null
+              else if (M68881 && !f_initial && (cu_v || hv || mi != 2'd0))
+                // Do not latch sv_req here: it blocks hand-off and FPSR commit.
+                rdata[31:16] = {8'h01, IDLE_SIZE};
               else if (!(apu_idle || (apu_susp && !apu_go)) || mi != 2'd0 ||
                        (cu_v && !(cv_rdy && cu_v_q))) begin      // (or a CU move in, a conversion, 7e-3)
-                rdata[31:16] = 16'h0138;                          // come again
+                rdata[31:16] = {8'h01, IDLE_SIZE};                  // come again
                 sv_req <= 1'b1;
               end else begin
-                rdata[31:16] = (apu_susp || f_initial) ? 16'h1FD4 : 16'h1F38;
-                fbz <= apu_susp || f_initial;
-                fk <= (apu_susp || f_initial) ? 6'd53 : 6'd14;
+                rdata[31:16] = save_busy ? BUSY_FMT : IDLE_FMT;
+                fbz <= save_busy;
+                fk <= save_busy ? BUSY_SIZE[7:2] : IDLE_SIZE[7:2];
                 sv_on <= 1'b1; sv_req <= 1'b0; fwait <= 2'd3;
               end
             end

@@ -344,10 +344,11 @@ module se30_machine #(
     .overlay(overlay), .ramsiz(ramsiz), .hsync_n(hsync_n), .dbg_hs_wait(scsi_hs_wait));
 
   // ------------------------------------------------------------ the FPU
-  // The MC68882 (plan Section 8): clocked by C16M as the 68030 is (Guide
-  // p. 107), reset with the system - the RESET pin, which the 68030's RESET
+  // MC68881 on the Mac II, MC68882 otherwise. Clocked by C16M (Guide
+  // p. 107), reset with the system - the RESET pin, which the CPU's RESET
   // instruction also drives.  GLUE selects it on its CPU-space cycles.
   se30_fpu #(
+    .M68881(CPU020 != 0),
     .UROM_HEX({FPU_UCODE, "ucode.urom.hex"}), .NROM_HEX({FPU_UCODE, "ucode.nrom.hex"}),
     .ENTRY_HEX({FPU_UCODE, "ucode.entry.hex"}), .KROM_HEX({FPU_UCODE, "ucode.krom.hex"}),
     .NSEL_HEX({FPU_UCODE, "ucode.nsel.hex"}),
