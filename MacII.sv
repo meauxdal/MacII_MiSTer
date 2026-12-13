@@ -851,7 +851,7 @@ wire        raw_chip;                   // a raw experiment on chip 1
 
 se30_sdram #(.SCANOUT(TOBY_SDRAM)) sdram
 (
-	.clk(clk_mem), .clk_sdc(clk_sdc), .clk_capa(clk_capa), .clk_capb(clk_capb), .phi(phi), .reset_n(pll_locked),
+	.clk(clk_mem), .clk_sys(clk_sys), .clk_sdc(clk_sdc), .clk_capa(clk_capa), .clk_capb(clk_capb), .phi(phi), .reset_n(pll_locked),
 	.ready(sdram_ready), .cap_sel(cap_sel), .cap_ok(cap_ok), .cap_fail_a(cap_fail_a), .cap_fail_b(cap_fail_b),
 	.c1_ok(c1_ok), .c1_fail(),
 	.cpu_start(pk_hold ? pk_start : mem_start), .cpu_req(pk_hold ? pk_req : mem_req),

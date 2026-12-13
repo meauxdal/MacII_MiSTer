@@ -277,6 +277,7 @@ module se30_sdram #(
   parameter SCANOUT = 0
 ) (
   input             clk,               // 94.0032 MHz, 3 x clk_sys
+  input             clk_sys,           // phase aligned with clk
   input             clk_sdc,           // clk + 1.064 ns: the chip's clock, inverted at the pin
   input             clk_capa,          // clk - 0.266 ns: read-data capture A
   input             clk_capb,          // clk - 2.261 ns: read-data capture B
@@ -445,10 +446,9 @@ module se30_sdram #(
   always @(negedge clk) dq_m <= dq_w;
 
   // -------------------------------------------- the inputs, registered
-  // The clk_sys-domain inputs are sampled on the SECOND of our clocks after
-  // each clk_sys edge (sample_en), not the first: the address and write
-  // data are the kernel's address adder and the beat engine's byte
-  // routing, 15 ns of logic (the first compile: 12 levels, -5.7 ns against
+  // Except for CPU write data, sample the clk_sys inputs on the SECOND
+  // of our clocks after each clk_sys edge (sample_en). The address path
+  // includes the kernel's adder (the first compile: 12 levels, -5.7 ns against
   // the 10.6 ns single-cycle window between the related clocks), and the
   // second edge gives them 21 ns.  MacII.sdc says so with a two-cycle
   // multicycle on exactly these xs_* registers.  phi is the top's clk_sys
@@ -459,7 +459,13 @@ module se30_sdram #(
   reg        xs_start, xs_start_evt, xs_req, xs_we, xs_dl_req;
   reg [24:0] xs_addr;
   reg  [3:0] xs_be;
-  reg [31:0] xs_wdata;
+  // The row opens without DQ. Give the CPU's write mux a full clk_sys
+  // period. Control sampled at edge 2 can issue ACTIVE at 3, 4 or 5.
+  // Its data is captured at 3 and available at 4, 5 and 6 (including
+  // edge 6 before the next capture). Thus seq 1 always sees the data
+  // belonging to the control used at ACTIVE, even after arbitration.
+  reg [31:0] sys_wdata;
+  always @(posedge clk_sys) sys_wdata <= cpu_wdata;
   reg [23:0] xs_dl_addr;
   reg [15:0] xs_dl_data;
   reg        xs_raw_req, xs_raw_chip;
@@ -477,7 +483,7 @@ module se30_sdram #(
     if (sample_en) begin
       xs_start <= cpu_start; xs_start_evt <= cpu_start && !xs_start;    // the start, once, for one clock
       xs_req <= cpu_req; xs_we <= cpu_we;
-      xs_addr <= cpu_addr; xs_be <= cpu_be; xs_wdata <= cpu_wdata;
+      xs_addr <= cpu_addr; xs_be <= cpu_be;
       xs_dl_req <= dl_req; xs_dl_addr <= dl_addr; xs_dl_data <= dl_data;
       xs_raw_req <= raw_req; xs_raw_ctl <= raw_ctl; xs_raw_addr <= raw_addr; xs_raw_chip <= raw_chip;
       xs_dk_req <= dk_req; xs_dk_we <= dk_we; xs_dk_addr <= dk_addr; xs_dk_wdata <= dk_wdata;
@@ -546,7 +552,7 @@ module se30_sdram #(
   reg  [1:0] a_bank_r;
   reg  [9:0] a_col_r;
   reg  [3:0] a_be;
-  reg [31:0] a_wdata;
+  reg [15:0] a_wlow;
   reg        k_we_r;                   // the disk word in flight, latched at its ACTIVE
   reg  [1:0] k_bank_r;
   reg  [8:0] k_col_r;
@@ -614,7 +620,7 @@ module se30_sdram #(
       sc_valid <= 0; sc_data <= 0; sc_hi <= 0; sc_bank <= 0; sc_col <= 0; sc_run <= 0;
       v_we_r <= 0; v_bank_r <= 0; v_col_r <= 0; v_be_r <= 0; v_wdata_r <= 0;
       since_start <= 6'd63; win_ref <= 0; win_dk <= 1;
-      start_pend <= 0; a_we <= 0; a_written <= 0; a_chip_r <= 0; a_bank_r <= 0; a_row_r <= 0; a_col_r <= 0; a_be <= 0; a_wdata <= 0;
+      start_pend <= 0; a_we <= 0; a_written <= 0; a_chip_r <= 0; a_bank_r <= 0; a_row_r <= 0; a_col_r <= 0; a_be <= 0; a_wlow <= 0;
       k_we_r <= 0; k_bank_r <= 0; k_col_r <= 0; k_wdata_r <= 0;
       cap_sel <= 0; cap_ok <= 2'b00; tr_step <= 0; tr_pass <= 0; tr_n <= 0; tr_good <= 0; tr_w1 <= 0;
       cap_fail_a <= 0; cap_fail_b <= 0; c1_ok <= 0; c1_fail <= 0; tr_c1 <= 0;
@@ -745,7 +751,7 @@ module se30_sdram #(
             end else if (go && !(scan_reserve && refresh_window)) begin
               cmd <= {a_chip, CMD_ACTIVE[2:0]}; sd_ba <= a_bank; sd_addr <= a_row;
               a_we <= we_q; a_written <= 0; a_chip_r <= a_chip; a_bank_r <= a_bank; a_row_r <= a_row; a_col_r <= a_col;
-              a_be <= xs_be; a_wdata <= xs_wdata;
+              a_be <= xs_be;
               seq_n = 1; busy <= ACT_BUSY; start_pend <= 0;
               sc_run <= 0;
               state <= S_ACC;
@@ -848,7 +854,7 @@ module se30_sdram #(
               // data is discarded and the row for the new one opens now
               cmd <= {a_chip, CMD_ACTIVE[2:0]}; sd_ba <= a_bank; sd_addr <= a_row;
               a_we <= we_q; a_written <= 0; a_chip_r <= a_chip; a_bank_r <= a_bank; a_row_r <= a_row; a_col_r <= a_col;
-              a_be <= xs_be; a_wdata <= xs_wdata;
+              a_be <= xs_be;
               seq_n = 1; busy <= ACT_BUSY; start_pend <= 0;
               state <= S_ACC;
             end
@@ -962,7 +968,13 @@ module se30_sdram #(
         end
         S_ACC: if (a_we) begin                                      // the high word; the low one from the high WRITE's clock
           oe_pre <= 1'b1;
-          dq_pre <= (a_written || (req_q && seq >= 4'd2)) ? a_wdata[15:0] : a_wdata[31:16];
+          // Present the high word immediately for the earliest WRITE.
+          // dq_pre holds it until the high WRITE issues, even if AS is late.
+          if (seq == 4'd1) begin
+            a_wlow <= sys_wdata[15:0];
+            dq_pre <= sys_wdata[31:16];
+          end else if (!a_written && req_q && seq_ge2)
+            dq_pre <= a_wlow;
         end
         S_DL: begin oe_pre <= 1'b1; dq_pre <= xs_dl_data; end
         S_DK: if (k_we_r) begin oe_pre <= 1'b1; dq_pre <= k_wdata_r; end

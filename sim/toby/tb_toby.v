@@ -17,6 +17,9 @@ module tb_toby;
 
   reg cpu_start = 0, cpu_req = 0, cpu_we = 0, dk_req = 0, dk_we = 0;
   reg [31:0] cpu_wdata = 0;
+  // Exercise data arriving after the address sample but before the
+  // next clk_sys edge (21.3 ns and 31.9 ns respectively).
+  wire [31:0] #24 late_wdata = cpu_wdata;
   reg [15:0] dk_wdata = 0;
   wire [31:0] cpu_rdata, vr_wdata, vr_rdata, sc_data;
   wire [15:0] dk_rdata;
@@ -30,10 +33,10 @@ module tb_toby;
   wire [1:0] sd_ba;
   wire [15:0] sd_dq;
   se30_sdram #(.TR_READS_LOG2(5), .SCANOUT(1)) dut (
-    .clk(clk_mem), .clk_sdc(clk_sdc), .clk_capa(clk_capa), .clk_capb(clk_capb), .phi(phi), .reset_n(reset_n),
+    .clk(clk_mem), .clk_sys(clk_sys), .clk_sdc(clk_sdc), .clk_capa(clk_capa), .clk_capb(clk_capb), .phi(phi), .reset_n(reset_n),
     .ready(ready),
     .cpu_start(cpu_start), .cpu_req(cpu_req), .cpu_we(cpu_we), .cpu_addr(25'h100),
-    .cpu_be(4'hF), .cpu_wdata(cpu_wdata), .cpu_rdata(cpu_rdata), .cpu_ack(cpu_ack),
+    .cpu_be(4'hF), .cpu_wdata(late_wdata), .cpu_rdata(cpu_rdata), .cpu_ack(cpu_ack),
     .dk_req(dk_req), .dk_we(dk_we), .dk_addr(24'h480000),
     .dk_wdata(dk_wdata), .dk_rdata(dk_rdata), .dk_ack(dk_ack),
     .vr_req(vr_req), .vr_we(vr_we), .vr_addr({BASE[22:17], vr_offset}), .vr_be(vr_be),

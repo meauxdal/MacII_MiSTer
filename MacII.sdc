@@ -25,7 +25,7 @@ derive_clock_uncertainty
 # clk_sys -> clk_mem: the SDRAM controller's input registers (plan 3.2).
 # ----------------------------------------------------------------------------
 # The controller samples the machine's request bundle (start, request, R/W,
-# address, byte enables, write data, the download port) on the SECOND clk_mem
+# address, byte enables, the download port) on the SECOND clk_mem
 # edge after each clk_sys edge - rtl/se30_sdram.v, sample_en and the xs_*
 # registers - because the bundle is the kernel's address adder and the beat
 # engine's byte routing: 12 logic levels, 15.1 ns of data delay in the first
@@ -35,7 +35,8 @@ derive_clock_uncertainty
 # the default edge.  Nothing else between the two clocks is relaxed: the
 # controller's outputs to GLUE (ack, read data) are honest single-cycle paths
 # and passed (+2.9 ns).  The phi_q register is NOT in the set: it is sampled
-# on the first edge, and is a register-to-register hop.
+# on the first edge, and is a register-to-register hop. CPU write data
+# uses sys_wdata on clk_sys followed by normal single-cycle paths to clk_mem.
 set_multicycle_path -setup -end 2 -from [get_clocks {emu|pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] -to [get_keepers {*|se30_sdram:sdram|xs_*}]
 set_multicycle_path -hold  -end 1 -from [get_clocks {emu|pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] -to [get_keepers {*|se30_sdram:sdram|xs_*}]
 

@@ -26,26 +26,29 @@ module hmmu (
     input         active,       // 1 = 24-bit HMMU mode, 0 = passthrough
     output [31:0] addr_out
 );
-    wire [23:0] lo = addr_in[23:0];
-    reg  [31:0] xlated;
+    wire [3:0] region = addr_in[23:20];
+    (* keep *) reg [31:20] mapped;
 
     always @* begin
-        casez (lo[23:20])
-            4'b0???: xlated = {8'h00, lo};                                  // 0..7 RAM
-            4'b1000: xlated = {8'h40, 4'h0, lo[19:0]};                      // 8    ROM
+        casez (region)
+            4'b0???: mapped = {8'h00, region};        // 0..7 RAM
+            4'b1000: mapped = 12'h400;                // 8    ROM
             4'b1001,
             4'b1010,
             4'b1011,
             4'b1100,
             4'b1101,
-            4'b1110: xlated = {4'hF, lo[23:20], 4'h0, lo[19:0]};            // 9..E NuBus
-            4'b1111: xlated = {12'h50F, lo[19:0]};                          // F    I/O
-            default: xlated = {8'h00, lo};
+            4'b1110: mapped = {4'hF, region, 4'h0};   // 9..E NuBus
+            4'b1111: mapped = 12'h50F;                // F    I/O
+            default: mapped = {8'h00, region};
         endcase
     end
 
     // In 24-bit mode the Mac II HMMU/AMU masks off the CPU address high byte.
     // Resource handles and master-pointer flags commonly use high bits such as
     // $A0; those still must translate through the low 24-bit address.
-    assign addr_out = active ? xlated : addr_in;
+    // FC can arrive late through MOVES and the PMMU fault comparison.
+    // Keep the table independent of that select so only the final mux
+    // waits for it. Every region passes the low 20 bits through.
+    assign addr_out = {active ? mapped : addr_in[31:20], addr_in[19:0]};
 endmodule
