@@ -1,8 +1,29 @@
-# Macintosh II FPU state frames
+# Macintosh II FPU tests
+
+## CPU and MC68881
+
+Run `bash sim/fpu/run_macii.sh` in Git Bash with ModelSim-Intel FPGA
+Starter Edition. Set `MODELSIM` to the simulator bin directory if it is
+outside the default Quartus 17.0 installation. No firmware is required.
+
+The test runs a short 68020 program with GLUE, the board wrapper and
+Kitrinx's MC68881. It exercises the HMMU in 24-bit mode and the 68851
+at reset with translation off. It checks the port widths and Come Again
+responses, loads 1.0 as a double, runs FSIN and FADD, and checks the
+single-precision result before and after FSAVE -(SP) and FRESTORE (SP)+.
+It also checks the idle header on the stack and the restored SP.
+
+The Mac II and II FDHD select this chip at elaboration. The IIx, IIcx
+and SE/30 retain the 68882. The Guide to the Macintosh Family Hardware,
+second edition, p. 107 describes the shared CPU/FPU clock and GLUE select.
+Bomarc's Macintosh II schematic (820-0228-A, sheet 4, I11) shows the
+32-bit straps, separate strobes and both DSACK lines.
+
+## Standalone se30_fpu regression
 
 Run `bash sim/fpu/run.sh` with Icarus Verilog and GNU timeout. The bench drives
-the coprocessor interface registers with the production microcode. It covers
-both models independently of the CPU, ROM and FPGA build.
+the coprocessor interface registers of `rtl/fpu/se30_fpu.v` in its production
+68882 and legacy 68881 modes. This test does not exercise Kitrinx's RTL.
 
 ## Format selection
 
@@ -26,7 +47,7 @@ Any $00xx restore resets FP registers to quiet NaNs and clears FPCR, FPSR
 and FPIAR. Other restores require the selected model's exact idle or busy
 word. The restore CIR echoes a valid word or reports $02xx.
 
-## State and test scope
+## Legacy implementation and standalone test scope
 
 FSAVE streams high addresses first and clears pending exceptions on completion.
 FRESTORE loads low addresses first. Non-null frames leave programmer registers

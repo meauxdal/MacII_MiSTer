@@ -144,16 +144,19 @@ set_output_delay -clock sdram_clk -min -0.8 $SDRAM_OUT
 # datapath needs them: operand RAM -> 67-bit barrel shifter -> ALU ->
 # normalise -> the result's count and flags is about 41 ns at the slow
 # corner (the first synthesis, 8.9.5).  Not in the set: what the p0 edge
-# between writes - the µROM and entry reads, their address register ua,
-# and the abort latch - so the next-address path (p1 flags to the p0 µROM
+# between writes - the ÂµROM and entry reads, their address register ua,
+# and the abort latch - so the next-address path (p1 flags to the p0 ÂµROM
 # read) stays a one-clk path, as do the BIU's paths into and out of the APU.
 # The standalone compile found no combinational loop in the APU (Quartus
 # 332125), the condition MacLC's kernel credit lacked.
 set fpu_apu  [get_keepers {*|se30_fpu_apu:apu|*}]
-set fpu_p0   [get_keepers {*|se30_fpu_apu:apu|altsyncram:urom_rtl_0|* *|se30_fpu_apu:apu|altsyncram:entry_rtl_0|* *|se30_fpu_apu:apu|ua[*] *|se30_fpu_apu:apu|abort_l}]
-set fpu_apu1 [remove_from_collection $fpu_apu $fpu_p0]
-set_multicycle_path -setup -end 2 -from $fpu_apu1 -to $fpu_apu1
-set_multicycle_path -hold  -end 1 -from $fpu_apu1 -to $fpu_apu1
+# The Mac II uses a different APU. Leave all its paths single-cycle.
+if {[get_collection_size $fpu_apu] > 0} {
+    set fpu_p0   [get_keepers {*|se30_fpu_apu:apu|altsyncram:urom_rtl_0|* *|se30_fpu_apu:apu|altsyncram:entry_rtl_0|* *|se30_fpu_apu:apu|ua[*] *|se30_fpu_apu:apu|abort_l}]
+    set fpu_apu1 [remove_from_collection $fpu_apu $fpu_p0]
+    set_multicycle_path -setup -end 2 -from $fpu_apu1 -to $fpu_apu1
+    set_multicycle_path -hold  -end 1 -from $fpu_apu1 -to $fpu_apu1
+}
 
 # The IIcx build's card (SE30_PLAN.md 14.3 item 4, KNOWN ISSUES 24): its dot
 # clock is the main PLL's sixth output, 30.2153 MHz = the 846.0288 MHz VCO

@@ -258,7 +258,7 @@ module se30_machine #(
   output [15:0] dbg_scsi,              // PSCS: the SCSI bus (se30_scsi.v's dbg, plan 9.8)
   output [31:0] dbg_scc,               // PSCC: the SCC (se30_scc.v's dbg, plan 10.5)
   output [31:0] dbg_asc,               // PASC: the ASC (se30_asc.v's dbg, plan 11.3)
-  output  [1:0] dbg_fpu,               // PFPU: {the 68882 not idle, its APU running} (plan 10.4 item 4)
+  output  [1:0] dbg_fpu,               // PFPU: {FPU active, its APU running} (plan 10.4 item 4)
   output [35:0] dbg_pace,              // PPRF: the pace's per-instruction event (tg68k.v's dbg_pace, plan 10.4 item 4)
   output [15:0] audio_l,               // the ASC's channels, signed PCM after its volume (plan 11.3)
   output [15:0] audio_r
@@ -344,20 +344,26 @@ module se30_machine #(
     .overlay(overlay), .ramsiz(ramsiz), .hsync_n(hsync_n), .dbg_hs_wait(scsi_hs_wait));
 
   // ------------------------------------------------------------ the FPU
-  // MC68881 on the Mac II, MC68882 otherwise. Clocked by C16M (Guide
-  // p. 107), reset with the system - the RESET pin, which the CPU's RESET
-  // instruction also drives.  GLUE selects it on its CPU-space cycles.
-  se30_fpu #(
-    .M68881(CPU020 != 0),
-    .UROM_HEX({FPU_UCODE, "ucode.urom.hex"}), .NROM_HEX({FPU_UCODE, "ucode.nrom.hex"}),
-    .ENTRY_HEX({FPU_UCODE, "ucode.entry.hex"}), .KROM_HEX({FPU_UCODE, "ucode.krom.hex"}),
-    .NSEL_HEX({FPU_UCODE, "ucode.nsel.hex"}),
-    .CVT_HEX({FPU_UCODE, "ucode.cvt.hex"}), .CVSEL_HEX({FPU_UCODE, "ucode.cvsel.hex"}), .TADJ_HEX({FPU_UCODE, "ucode.tadj.hex"})
-  ) fpu (
-    .clk(clk), .ce(c16_en), .reset(!(reset_n && reset_out_n)),
-    .cs(fpu_sel), .rw(cpu_rw_n), .a(cpu_addr[4:0]), .din(cpu_dout), .dout(fpu_rdata),
-    .dsack_n(fpu_dsack_n),
-    .dbg_exop(), .dbg_clocks(), .dbg_err(), .dbg_state(), .dbg_busy(dbg_fpu));
+  // Both Mac II MMU configurations use the same 68881 socket.
+  generate if (CPU020) begin : g_881
+    macii_68881 fpu (
+      .clk(clk), .ce(c16_en), .ce_n(KCLK ? phi1 : phi2), .reset_n(reset_n && reset_out_n),
+      .sel(fpu_sel), .as_n(cpu_as_n), .ds_n(cpu_ds_n), .rw(cpu_rw_n),
+      .a(cpu_addr[4:1]), .din(cpu_dout), .dout(fpu_rdata),
+      .dsack_n(fpu_dsack_n), .dbg_busy(dbg_fpu));
+  end else begin : g_882
+    se30_fpu #(
+      .M68881(1'b0),
+      .UROM_HEX({FPU_UCODE, "ucode.urom.hex"}), .NROM_HEX({FPU_UCODE, "ucode.nrom.hex"}),
+      .ENTRY_HEX({FPU_UCODE, "ucode.entry.hex"}), .KROM_HEX({FPU_UCODE, "ucode.krom.hex"}),
+      .NSEL_HEX({FPU_UCODE, "ucode.nsel.hex"}),
+      .CVT_HEX({FPU_UCODE, "ucode.cvt.hex"}), .CVSEL_HEX({FPU_UCODE, "ucode.cvsel.hex"}), .TADJ_HEX({FPU_UCODE, "ucode.tadj.hex"})
+    ) fpu (
+      .clk(clk), .ce(c16_en), .reset(!(reset_n && reset_out_n)),
+      .cs(fpu_sel), .rw(cpu_rw_n), .a(cpu_addr[4:0]), .din(cpu_dout), .dout(fpu_rdata),
+      .dsack_n(fpu_dsack_n),
+      .dbg_exop(), .dbg_clocks(), .dbg_err(), .dbg_state(), .dbg_busy(dbg_fpu));
+  end endgenerate
 
   // ------------------------------------------------- the memory port
   // one access a cycle, RAM or ROM by GLUE's decode; the controller's
