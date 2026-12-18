@@ -25,6 +25,37 @@ The [PMMU](../rtl/tg68k/TG68K_PMMU_030.vhd) has a four-entry fast set backed by 
 4. **Check equivalence.** Compare each match vector, winning index and side effects against the original, including multiple matches, shifts 0 through 32, variable page sizes, stale invalid entries and flush races. Cover write to a clean page, protection faults, cached bus errors, miss/refill, replacement, PTEST status, PLOAD and selective flush. Check cycle-by-cycle physical address, completion, MMUSR, bus requests and fast-set invalidation. Exercise both 68851 and 68030 modes. The [CPU probe](../sim/cpu020/gen851.py) keeps TC disabled. It cannot establish walker or ATC correctness. Use a focused translation-enabled comparison or proof for changed logic.
 5. **Decide.** Retain a candidate only with a credible reduction and matching behavior. If synthesis already shares the logic or the new select dominates delay, move to CPU writeback. Defer moving ATC payloads to M10Ks until read latency, reset, port conflicts and simultaneous fill/lookup are accounted for.
 
+### ATC experiment results
+
+The translation process has independent blocks for live requests, PTEST, PLOAD launch and walker return. The walker processes PFLUSH after its state case, so an idle edge can service both PLOAD invalidation and PFLUSH. A busy walker can defer PFLUSH until the completion edge. The PMMU interface alone gives no general exclusion guarantee. Keep four address inputs.
+
+| Lookup and guard | Address and FC | Selection and effects |
+| --- | --- | --- |
+| New translated request after fault hold, CPU space, TT and bypass checks | Live, exact FC, valid, no ATC flush | Last eligible hit requests MRU and supplies translation or fault. A clean, writable, non-error write match separately requests invalidation at its last index. A miss can start a walk. |
+| Active unfinished level-zero PTEST, no pending translation or TT hit | PTEST, exact FC, valid | Last hit supplies status including cached errors. Miss also updates MMUSR and completes without walking. |
+| Walker completion after fault priority and TT check | Saved, exact FC, valid | Last hit feeds retry, protection and fault handling or instruction status. |
+| Idle walk launch with PLOAD flush pending, or W_PLOAD_FLUSH | Saved, any FC, valid | Clear all matching valid, MRU and error flags. Launch also clears fault status. |
+| W_FILL or caching W_FAULT (PTEST fault bypasses caching) | Saved, exact FC, valid | First match, else first invalid, first non-MRU, then index zero. Remove other matches and install translation or cached fault. |
+| Pending address-qualified PFLUSH in W_IDLE | PFLUSH, masked FC, valid | Clear all matches including fault status. All-entry and FC-only modes bypass address matching. |
+
+All loops read pre-edge tags. Later MRU, clean-write invalidation, global flush and PFLUSH assignments retain their order and can override individual walker writes. The four-entry fast set retains its own mask, promotion and invalidation logic.
+
+**Invariant.** Reset selects 12. Both walker assignments use `tc_page_shift` (8–15, reserved encodings default to 12), including early termination. Both fill paths copy that value into the ATC. Larger effective shifts apply to descriptor calculations only. Thus every stored shift after reset is in 8–15, independently of flushes, TC changes or tag validity. Only bits 14–8 need conditional masking. Compare all 32 result bits against the stored base.
+
+**Evidence against 2d0d33e.** Standalone PMMU, GHDL 5.0.1 `synth --std=08 --out=verilog --no-formal`, Yosys 0.52 `read_verilog; proc; opt; stat; write_json`, then a fresh process with `read_json; techmap; opt -fast; abc -fast -lut 6; stat`. Two runs reproduced the mapped counts.
+
+| Metric | Original | Narrow mask |
+| --- | ---: | ---: |
+| Tag equalities after opt | 88 | 88 |
+| Left shifts / mux cells after opt | 29 / 3,967 | 7 / 4,165 |
+| Mapped six-input LUTs | 22,527 | 19,878 |
+| Mapped flip-flops | 3,849 | 3,796 |
+| Peak mapped input loads per ATC shift bit | 48 | 19 |
+
+The original already shares saved comparisons and alignment shifts. Peak loads per address bit stayed at 43 live, 40 saved, 25 PTEST and 22 PFLUSH. Generic mapping can overstate savings if Quartus already infers the range. No placement or timing evidence yet.
+
+Run `python3 sim/cpu020/prove_atc.py` with GHDL and Yosys. SAT passed for every binary address and PS encoding, plus a separate general alignment check covering shifts 0–32. Equal aligned words imply equal hit vectors even for stale or duplicate tags. With the range invariant and unchanged consumers, winners and simultaneous side effects follow on each edge in both CPU modes. This is a local proof with manual review of state updates. All 18 CPU regression cases passed. Translation-enabled end-to-end traces of walker traffic, completion, physical addresses, MMUSR, fault recovery and fast-set invalidation remain untested.
+
 ## Remaining strategies in priority order
 
 | Area | Experiment | Main risk or stop condition |
