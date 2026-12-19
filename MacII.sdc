@@ -1,6 +1,20 @@
 derive_pll_clocks
 derive_clock_uncertainty
 
+# Give the fitter extra setup margin on the HDMI scaler's vertical wrap
+# comparison. The increment and compare feed both the counter clear and
+# sync logic. Keep sign-off at the real PLL period, including hold checks.
+if {$::quartus(nameofexecutable) eq "quartus_fit" && [get_current_revision] eq "MacII"} {
+  set hdmi_out_clk [get_clocks -nowarn {pll_hdmi|pll_hdmi_inst|altera_pll_i|cyclonev_pll|counter[0].output_counter|divclk}]
+  if {[get_collection_size $hdmi_out_clk] == 1} {
+    set wrap_src [get_registers {ascal:ascal|o_vcpt_pre3[*]}]
+    set wrap_dst [get_registers {ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_sync ascal:ascal|o_bibu}]
+    set wrap_target [expr {[get_clock_info -period $hdmi_out_clk] - 0.300}]
+    set_max_delay -from $wrap_src -to $wrap_dst $wrap_target
+    post_message "HDMI scaler vertical wrap fitter target $wrap_target ns"
+  }
+}
+
 # core specific constraints (SE30_PLAN.md 3.2)
 #
 # clk_sys (31.3344 MHz, 2 x C16M), clk_mem (94.0032 MHz, 3 x clk_sys) and
