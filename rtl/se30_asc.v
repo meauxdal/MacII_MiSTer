@@ -22,15 +22,15 @@
 //   repeats.  Clears register $804 on read" (HW).  Full is set when a write
 //   leaves 1,023 or more bytes (M's point), and again by a write to a full
 //   FIFO, which is dropped (engineering, after HW's repeated "full"
-//   interrupts); half empty when playback takes the count from 511 to 510
-//   (M's point); a write that takes the count to 512 or more clears the
-//   half-empty bit (M).  A read returns the bits and clears all four; a
-//   write ORs bits in (SW: lpch 4 reads $804 and ORs it back).  SNDINT* is
-//   low while any bit is set, so VIA2 CB1 sees one falling edge per event
+//   interrupts); half empty when playback takes the count from 513 to 512
+//   (HW: ASCTester on a IIci and LC 475, Snow 94160e6a); a refill leaves
+//   it latched (HW's "no repeats").  A read returns the bits and clears
+//   all four; a write ORs bits in (SW: lpch 4 reads $804 and ORs it back).
+//   SNDINT* is low while any bit is set, so VIA2 CB1 sees one edge per event
 //   and nothing while idle - System 7.5.5 leaves FIFO mode and CB1 on after
 //   every sound (SW), so a chip that interrupts while idle storms for ever.
-//   A change of mode ($801) or $803 bit 7 empties both FIFOs; the clear
-//   also sets bits 1 and 3 (M; snth 2053 discards one $804 read after it).
+//   A change of mode ($801) or $803 bit 7 empties both FIFOs without raising
+//   new flags (HW: a IIci reads $804 = $00 after the clear, Snow 37e0168e).
 //
 // PLAYBACK
 //   A sample tick from C16M: $807 = 0 every 704 C16M, 22,254.5 Hz (G: 22.255
@@ -219,8 +219,8 @@ module se30_asc (
       end
 
       // ---- the FIFOs: a pop, then the status it makes
-      if (pop_a) begin rp[0] <= rp[0] + 10'd1; if (c0 == 11'd511) st_n[0] = 1'b1; c0 = c0 - 11'd1; end
-      if (pop_b) begin rp[1] <= rp[1] + 10'd1; if (c1 == 11'd511) st_n[2] = 1'b1; c1 = c1 - 11'd1; end
+      if (pop_a) begin rp[0] <= rp[0] + 10'd1; if (c0 == 11'd513) st_n[0] = 1'b1; c0 = c0 - 11'd1; end
+      if (pop_b) begin rp[1] <= rp[1] + 10'd1; if (c1 == 11'd513) st_n[2] = 1'b1; c1 = c1 - 11'd1; end
 
       // ---- the CPU
       if (rd && !isbuf && addr[11:0] == 12'h804) st_n = 4'h0;     // read: hand over, then clear
@@ -230,14 +230,12 @@ module se30_asc (
           if (cnt[0] == 11'd1024) st_n[1] = 1'b1;                  // full: dropped, flagged again
           else begin
             wp[0] <= wp[0] + 10'd1; c0 = c0 + 11'd1;
-            if (c0 >= 11'd512) st_n[0] = 1'b0;
             if (c0 >= 11'd1023) st_n[1] = 1'b1;
           end
         end else begin
           if (cnt[1] == 11'd1024) st_n[3] = 1'b1;
           else begin
             wp[1] <= wp[1] + 10'd1; c1 = c1 + 11'd1;
-            if (c1 >= 11'd512) st_n[2] = 1'b0;
             if (c1 >= 11'd1023) st_n[3] = 1'b1;
           end
         end
@@ -254,9 +252,9 @@ module se30_asc (
           12'h802: r802 <= wdata;
           12'h803: begin
                      r803 <= wdata;
-                     if (wdata[7]) begin                           // clear (M: sets the full bits)
+                     if (wdata[7]) begin                           // clear: no flags (HW)
                        wp[0] <= 10'd0; wp[1] <= 10'd0; rp[0] <= 10'd0; rp[1] <= 10'd0;
-                       c0 = 11'd0; c1 = 11'd0; st_n = st_n | 4'b1010;
+                       c0 = 11'd0; c1 = 11'd0;
                      end
                    end
           12'h804: st_n = st_n | wdata[3:0];
