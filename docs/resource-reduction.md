@@ -56,11 +56,27 @@ The original already shares saved comparisons and alignment shifts. Peak loads p
 
 Run `python3 sim/cpu020/prove_atc.py` with GHDL and Yosys. SAT passed for every binary address and PS encoding, plus a separate general alignment check covering shifts 0–32. Equal aligned words imply equal hit vectors even for stale or duplicate tags. With the range invariant and unchanged consumers, winners and simultaneous side effects follow on each edge in both CPU modes. This is a local proof with manual review of state updates. All 18 CPU regression cases passed. Translation-enabled end-to-end traces of walker traffic, completion, physical addresses, MMUSR, fault recovery and fast-set invalidation remain untested.
 
+## Kernel register file ports (Dec 21, 2026)
+
+The two Dec 21 MacII fits failed routing at 36,662 and 35,679 ALMs, so total area is no longer the limit: the second one averages 46% vertical interconnect usage and peaks at 95.5%. The kernel's own logic is the largest block (7,577 ALMs), and its register file is flip-flops, so each extra port is 512 wires into 32 16:1 muxes or a data bus to all 512 bits.
+
+- **Writes.** The coprocessor, MOVES's load and RTE's completed read each had their own path to all 16 registers. They now share one port with byte lanes. They cannot coincide: coprocessor writes happen in `cp_*` states, RTE's in `rte5`, and MOVES's load ends before the next instruction decodes. Simulation-only asserts check this.
+- **Reads.** PMOVE's source, the coprocessor's register read and the coprocessor EA index share one port, selected by `micro_state`.
+
+| Kernel only, `CPU020=1`, Yosys 0.52 `abc -fast -lut 6`, PMMU and ALU as black boxes | LUTs | Flip-flops |
+| --- | ---: | ---: |
+| c821e69 | 19,804 | 6,612 |
+| Shared read port alone | 19,342 | 6,612 |
+| Shared write port alone | 17,349 | 6,612 |
+| Both | 16,888 | 6,612 |
+
+**Equivalence.** A SAT comparison with every register, the PMMU and the ALU cut open proves the same next state and outputs in both CPU settings (16,154 signals with `CPU020=1`), given the exclusivity above. The one intended difference is `pmmu_reg_wdat` while no PMMU write is in progress. sim/cpu020 and sim/fpu/run_macii.sh give the same results as before. Not yet fitted: the generic LUT counts overstate what Quartus will save.
+
 ## Remaining strategies in priority order
 
 | Area | Experiment | Main risk or stop condition |
 | --- | --- | --- |
-| [Kernel writeback](../rtl/tg68k/TG68KdotC_Kernel.vhd) | Map the ordered writes to `v_regfile`. Share data and byte enables for exclusive writers. Separate A7 overrides and review the 512-bit restart snapshot. | Preserve concurrent writes to different registers, same-register priority, partial writes, stack swaps and snapshot of the merged value. A serial restore would change timing. |
+| [Kernel writeback](../rtl/tg68k/TG68KdotC_Kernel.vhd) (first part done, see below) | Map the ordered writes to `v_regfile`. Share data and byte enables for exclusive writers. Separate A7 overrides and review the 512-bit restart snapshot. | Preserve concurrent writes to different registers, same-register priority, partial writes, stack swaps and snapshot of the merged value. A serial restore would change timing. |
 | [FPU](../rtl/fpu/se30_fpu_apu.v) | Inspect the 86-bit operand muxes, shifters and arithmetic. Check DSP mapping of suitable arithmetic and storage inference before changing the microcode interface. | The APU uses about 3,387 ALMs and zero DSPs. Spare DSPs do not imply a compatible operation. Preserve rounding, exceptions, busy frames and execution timing. |
 | [SCSI](../rtl/se30_scsi.v) | Share command decode or transfer control across the two disks and CD. Keep device state and buffers separate. | A target may still have outstanding I/O after releasing the bus. Check interleaved selections, writes, sense state and CD commands. |
 | Floppy and reset distribution | Inspect track-buffer banking and write enables. Seed 2 reports fan-out above 1,000 on `tb_d`, `wbit_r` and kernel Reset. Consider local enables or equivalent bank layouts. | Preserve simultaneous access, bit timing, reset release and writeback. Replication can improve routing while increasing ALMs. |
