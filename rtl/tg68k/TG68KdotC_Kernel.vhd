@@ -2047,8 +2047,16 @@ ALU: TG68K_ALU
 		signal hold_across_tc : std_logic;
 	BEGIN
 		hold_match <= '1' WHEN hold_valid = '1' AND hold_addr = addr(31 downto 2) ELSE '0';
-		-- The PMMU request must see this match before it can assert busy.
-		tc_prefetch_hit <= hold_match AND hold_across_tc;
+		-- The PMMU request must see this match before it can assert busy. A
+		-- fetch's address is TG68_PC, so compare that register: addr's adder and
+		-- a second compare would otherwise lead into the translation path.
+		tc_prefetch_hit <= '1' WHEN hold_across_tc = '1' AND hold_valid = '1' AND
+		                            hold_addr = TG68_PC(31 downto 2) ELSE '0';
+		-- synthesis translate_off
+		ASSERT NOT (rising_edge(clk) AND Reset = '0' AND state = "00" AND hold_across_tc = '1' AND
+		            addr(31 downto 2) /= TG68_PC(31 downto 2))
+			REPORT "TC_PREFETCH: fetch address is not TG68_PC" SEVERITY failure;
+		-- synthesis translate_on
 		fetch_hit <= '1' WHEN busstate_raw = "00" AND hold_match = '1' ELSE '0';
 		fetch_bus <= '1' WHEN busstate_raw = "00" AND fetch_hit = '0' ELSE '0';
 		fetch_a10 <= "00" WHEN fetch_done = 0 ELSE "01" WHEN fetch_done = 1 ELSE "10" WHEN fetch_done = 2 ELSE "11";
