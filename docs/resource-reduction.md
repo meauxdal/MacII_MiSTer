@@ -70,7 +70,9 @@ The two Dec 21 MacII fits failed routing at 36,662 and 35,679 ALMs, so total are
 | Shared write port alone | 17,349 | 6,612 |
 | Both | 16,888 | 6,612 |
 
-**Equivalence.** A SAT comparison with every register, the PMMU and the ALU cut open proves the same next state and outputs in both CPU settings (16,154 signals with `CPU020=1`), given the exclusivity above. The one intended difference is `pmmu_reg_wdat` while no PMMU write is in progress. sim/cpu020 and sim/fpu/run_macii.sh give the same results as before. Not yet fitted: the generic LUT counts overstate what Quartus will save.
+**Equivalence.** A SAT comparison with every register, the PMMU and the ALU cut open proves the same next state and outputs in both CPU settings (16,154 signals with `CPU020=1`), given the exclusivity above. The one intended difference is `pmmu_reg_wdat` while no PMMU write is in progress. sim/cpu020 and sim/fpu/run_macii.sh give the same results as before.
+
+**Fit (2efd58c, seed 1, Dec 21, 2026).** Routed, and every corner meets setup, hold, recovery, removal and pulse width. Worst setup is +0.379 ns (HDMI) and +0.399 ns (`clk_mem`), worst hold +0.099 ns. The Yosys saving did not show up as ALMs: the kernel's own logic is 7,603 against 7,577 in the failed c821e69 fit, and the total 35,874 against 35,679. What changed is the congestion, 88.3% peak vertical usage against 95.5%. One fit of each does not separate the edit from placement luck.
 
 ## Remaining strategies in priority order
 
