@@ -2,7 +2,7 @@
 
 ## Build and firmware
 
-The Quartus project is `MacII.qpf`. Its configuration in `MacII.qsf` selects the Macintosh II (`MACII`); defining `MACIICX` instead builds the Macintosh IIcx on the same video-card platform. `MacIIx.qpf` builds the Macintosh IIx (`MACIIX`). The build options are listed at the top of `MacII.sv`. The core loads Apple firmware through MiSTer Main at startup, so building the RBF requires no Apple ROM files. The synthesized FPU uses the project's checked-in microcode.
+The Quartus project is `MacII.qpf`. Its configuration in `MacII.qsf` selects the Macintosh II (`MACII`); defining `MACIICX` instead builds the Macintosh IIcx on the same video-card platform. The build options are listed at the top of `MacII.sv`. The core loads Apple firmware through MiSTer Main at startup, so building the RBF requires no Apple ROM files. The synthesized FPU uses the project's checked-in microcode.
 
 ### Toby SDRAM prototype
 

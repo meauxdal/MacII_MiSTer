@@ -5,7 +5,7 @@
 //  image chain and the SDRAM controller around rtl/se30_machine.v, the
 //  logic board.  The board is Daniel Baum's SE/30 machine (MacSE30_MiSTer)
 //  with its NuBus video-card platform; this core builds it as a Macintosh
-//  II, IIx or IIcx.  Written from Template_MiSTer's emu shell; the reset
+//  II or IIcx.  Written from Template_MiSTer's emu shell; the reset
 //  and download rules follow MacLC_MiSTer.
 //
 //  Copyright (C) 2026 Daniel Baum
@@ -68,10 +68,8 @@ assign BUTTONS   = 0;
 //                     (OSD "MMU"); 8 MB.  boot0.rom is the universal ROM
 //                     ($97221136, the II FDHD) or the original II's Rev B
 //                     ($9779D2C4), which sizes only 1 Mbit SIMMs.
-//   MACIIX            the Macintosh IIx: the 68030, the universal ROM, its
-//                     own identity lines (VIA1 PA6, VIA2 PB3 low).
 //   MACIICX           the Macintosh IIcx: the 68030 and the IIcx ROM.
-// All three carry the Macintosh II Video Card (Toby) in NuBus slot $9,
+// Both carry the Macintosh II Video Card (Toby) in NuBus slot $9,
 // with its declaration ROM as boot3.rom, and the IIcx's soft power.
 //
 // Features:
@@ -98,11 +96,6 @@ assign BUTTONS   = 0;
 localparam CPU020 = 1;
 `else
 localparam CPU020 = 0;
-`endif
-`ifdef MACIIX
-localparam IIX = 1;
-`else
-localparam IIX = 0;
 `endif
 localparam IICX = 1;                    // se30_machine's card platform flag
 
@@ -161,8 +154,6 @@ localparam JTRACE = 0;
 localparam CONF_STR = {
 `ifdef MACII
 	"MACII;;",
-`elsif MACIIX
-	"MACIIX;;",
 `else
 	"MACIICX;;",
 `endif
@@ -417,7 +408,7 @@ always @(posedge clk_sys) begin
 	else machine_reset_n <= 1;
 end
 
-// The memory option (IIx and IIcx; the Mac II is fixed at 8 MB, as its HMMU
+// The memory option (the IIcx; the Mac II is fixed at 8 MB, as its HMMU
 // addresses 24 bits): the SIMMs change only while the machine is held, as
 // fitting them is a power-off job; the ROM sizes RAM afresh on every reset,
 // so "Reset and apply" is enough.  The OSD offers what the fitted module
@@ -912,7 +903,7 @@ end
 se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mouse), .ps2_out(ps2_mouse_s));
 
 se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX),
-	.CPU020(CPU020), .IIX(IIX), .TOBY_SDRAM(TOBY_SDRAM)) machine
+	.CPU020(CPU020), .TOBY_SDRAM(TOBY_SDRAM)) machine
 (
 	.clk(clk_sys), .clk_k(1'b0), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size), .mmu851(mmu851),
 	.mem_start(mem_start), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),

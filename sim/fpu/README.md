@@ -13,7 +13,7 @@ responses, loads 1.0 as a double, runs FSIN and FADD, and checks the
 single-precision result before and after FSAVE -(SP) and FRESTORE (SP)+.
 It also checks the idle header on the stack and the restored SP.
 
-The Mac II and II FDHD select this chip at elaboration. The IIx, IIcx
+The Mac II and II FDHD select this chip at elaboration. The IIcx
 and SE/30 retain the 68882. The Guide to the Macintosh Family Hardware,
 second edition, p. 107 describes the shared CPU/FPU clock and GLUE select.
 Bomarc's Macintosh II schematic (820-0228-A, sheet 4, I11) shows the
@@ -32,7 +32,7 @@ defines the frame layouts in figures 6-4 through 6-6 and the protocol in
 tables 6-4 through 6-6. The low byte counts payload bytes. Total sizes below
 include the four-byte header.
 
-| State | Mac II and II FDHD | IIx, IIcx and SE/30 |
+| State | Mac II and II FDHD | IIcx and SE/30 |
 | --- | --- | --- |
 | Reset / null | $0018, 4 bytes | $0038, 4 bytes |
 | Idle | $1F18, 28 bytes | $1F38, 60 bytes |

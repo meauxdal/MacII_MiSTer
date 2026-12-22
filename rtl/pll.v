@@ -49,9 +49,6 @@ module pll (
 `ifdef MACII
 `define SE30_PLL6
 `endif
-`ifdef MACIIX
-`define SE30_PLL6
-`endif
 `ifdef SE30_KCLK
 `define SE30_PLL6
 `endif
