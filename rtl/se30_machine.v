@@ -178,7 +178,7 @@ module se30_machine #(
   input         trk_bit,               // its bit, a clock after trk_addr
   input  [17:0] moof_cells,
   input  [22:0] moof_period,
-  input         disk_wprot,            // the image is read-only: /WRTPRT (plan 5.15.3)
+  input         disk_wprot,            // read-only, or writes off: /WRTPRT (plan 5.15.3)
   input         disk_hd,               // the medium is high-density: $F (plan 5.13)
   output        trk_we,                // the drive records trk_wbit at trk_addr (5.15.3)
   output        trk_wbit,

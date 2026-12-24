@@ -163,8 +163,8 @@ localparam CONF_STR = {
 `else
 	"S6,DSKIM*DC*MO*,Floppy;",
 `endif
-	// Taken at mount, like the tab on a real disk: remount to change it.
-	"O[13],Floppy Write Protect,Off,On;",
+	// Live, and off by default to keep images safe
+	"O[13],Floppy Write,Off,On;",
 	"-;",
 	"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
 	"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
@@ -542,10 +542,15 @@ wire [22:2] sc_addr;
 wire [31:0] sc_data;
 wire [15:0] dk_wdata, dk_rdata;
 wire [15:0] ld_dbg, en_dbg;
-// writing (GCR and MFM): the drive's recording and arcs, the
-// decoder and the SD writer; a disk is protected when mounted read-only or
-// with the OSD's Floppy Write Protect on (both latched at mount)
-wire        disk_wprot = flp_readonly;
+// Each drive's /WRTPRT, which also gates its recording: the image is read-only
+// (latched at mount), or the OSD's Floppy Write is off.  The option is live,
+// but a change waits for half a second with nothing recorded, so that it
+// never cuts into a sector or a run of them.  What was recorded before a
+// change to Off still goes to the SD card: the chain behind the drive looks
+// at the image's own flag only.
+reg         flp_write = 0;
+reg  [23:0] flp_quiet = '1;
+wire        disk_wprot = flp_readonly || !flp_write;
 wire        trk_we, trk_wbit, arc_done, arc_side, arc_whole;
 wire [17:0] trk_cells, arc_start, arc_end;
 wire        enc_hold, enc_idle, dec_bit, ds_eff, flp_dc42;
@@ -574,7 +579,7 @@ wire        ld2_req, ld2_ack, en2_req, en2_ack;
 wire [23:0] ld2_addr, en2_addr;
 wire [15:0] ld2_wdata, en2_rdata;
 wire [15:0] ld2_dbg, en2_dbg, dbg_fdhd2;
-wire        disk2_wprot = flp2_readonly;
+wire        disk2_wprot = flp2_readonly || !flp_write;
 wire        trk2_we, trk2_wbit, arc2_done, arc2_side, arc2_whole;
 wire [17:0] trk2_cells, arc2_start, arc2_end;
 wire        de2_req, de2_ack, wr2_req, wr2_ack;
@@ -590,6 +595,12 @@ wire [23:0] sector2_addr, moof2_addr;
 wire [15:0] sector2_data, moof2_data;
 wire [12:0] moof2_lba;
 wire [11:0] cm2_blk;
+
+always @(posedge clk_sys) begin
+	if (trk_we || (EXT_DRIVE && trk2_we)) flp_quiet <= 0;
+	else if (!(&flp_quiet)) flp_quiet <= flp_quiet + 1'd1;
+	else flp_write <= status[13];
+end
 
 // SE30_NO_FLOPPY (room for a debug build): the internal drive's image
 // chain is left out - no loader, encoder, decoder or SD writer - so the
@@ -644,7 +655,7 @@ assign wr_dbg       = 32'd0;
 se30_flp_loader flp_loader
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[0]), .img_size(img_size), .img_readonly(img_readonly | status[13]),
+	.img_mounted(img_mounted[0]), .img_size(img_size), .img_readonly(img_readonly),
 	.sd_lba(flp_sd_lba), .sd_rd(sd_rd[0]), .sd_ack(sd_ack[0]),
 	.sd_buff_addr(sd_buff_addr[7:0]), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
 	.mem_req(ld_req), .mem_addr(ld_addr), .mem_wdata(ld_wdata), .mem_ack(ld_ack),
@@ -665,7 +676,7 @@ se30_flp_encoder flp_encoder
 	.cyl(disk_cyl), .trk_cyl(trk_cyl), .trk_valid(trk_valid),
 	.trk_addr(trk_addr), .trk_side(trk_side), .trk_bit(trk_bit),
 	.moof_bytes(moof_bytes), .moof_cells(moof_cells),
-	.arc_done(arc_done), .moof_cancel(img_mounted[0] || flp_loading || disk_wprot),
+	.arc_done(arc_done), .moof_cancel(img_mounted[0] || flp_loading || flp_readonly),
 	.moof_wr_req(moof_req), .moof_wr_addr(moof_addr), .moof_wr_data(moof_data), .moof_wr_ack(de_ack),
 	.moof_commit(moof_commit), .moof_lba(moof_lba), .moof_ready(cm_ready),
 	.trk_we(trk_we), .trk_wbit(trk_wbit), .hold(enc_hold), .dec_addr(dec_addr), .dec_bit(dec_bit), .enc_idle(enc_idle),
@@ -677,7 +688,7 @@ se30_flp_encoder flp_encoder
 se30_flp_decoder flp_decoder
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.disk_in(disk_in), .loading(flp_loading), .write_ok(!disk_wprot),
+	.disk_in(disk_in), .loading(flp_loading), .write_ok(!flp_readonly),
 	.img_ds(img_ds), .img_800k(img_800k), .img_tags(img_tags), .img_mfm(img_mfm), .img_hd(img_hd), .ds_eff(ds_eff),
 	.arc_done(arc_done && moof_bytes == 0), .arc_side(arc_side), .arc_start(arc_start), .arc_end(arc_end),
 	.arc_whole(arc_whole), .trk_cells(trk_cells), .cyl(disk_cyl),
@@ -694,7 +705,7 @@ assign de_wdata = moof_req ? moof_data : sector_data;
 se30_flp_sdwriter flp_sdwriter
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[0]), .loading(flp_loading), .write_ok(!disk_wprot),
+	.img_mounted(img_mounted[0]), .loading(flp_loading), .write_ok(!flp_readonly),
 	.dc42(flp_dc42), .img_tags(img_tags), .img_800k(img_800k), .file_blks(flp_blks),
 	.moof(moof_bytes != 0),
 	.cm_done(moof_commit || cm_done), .cm_blk(moof_commit ? moof_lba : {1'b0, cm_blk}), .cm_ready(cm_ready),
@@ -711,7 +722,7 @@ generate if (EXT_DRIVE) begin : ext   // the external drive's chain (the option 
 se30_flp_loader #(.BASE(EXT_FLOPPY_BASE)) flp2_loader
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[1]), .img_size(img_size), .img_readonly(img_readonly | status[13]),
+	.img_mounted(img_mounted[1]), .img_size(img_size), .img_readonly(img_readonly),
 	.sd_lba(flp2_sd_lba), .sd_rd(sd_rd[1]), .sd_ack(sd_ack[1]),
 	.sd_buff_addr(sd_buff_addr[7:0]), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
 	.mem_req(ld2_req), .mem_addr(ld2_addr), .mem_wdata(ld2_wdata), .mem_ack(ld2_ack),
@@ -732,7 +743,7 @@ se30_flp_encoder #(.BASE(EXT_FLOPPY_BASE)) flp2_encoder
 	.cyl(disk2_cyl), .trk_cyl(trk2_cyl), .trk_valid(trk2_valid),
 	.trk_addr(trk2_addr), .trk_side(trk2_side), .trk_bit(trk2_bit),
 	.moof_bytes(moof2_bytes), .moof_cells(moof2_cells),
-	.arc_done(arc2_done), .moof_cancel(img_mounted[1] || flp2_loading || disk2_wprot),
+	.arc_done(arc2_done), .moof_cancel(img_mounted[1] || flp2_loading || flp2_readonly),
 	.moof_wr_req(moof2_req), .moof_wr_addr(moof2_addr), .moof_wr_data(moof2_data), .moof_wr_ack(de2_ack),
 	.moof_commit(moof2_commit), .moof_lba(moof2_lba), .moof_ready(cm2_ready),
 	.trk_we(trk2_we), .trk_wbit(trk2_wbit), .hold(enc2_hold), .dec_addr(dec2_addr), .dec_bit(dec2_bit), .enc_idle(enc2_idle),
@@ -743,7 +754,7 @@ se30_flp_encoder #(.BASE(EXT_FLOPPY_BASE)) flp2_encoder
 se30_flp_decoder #(.BASE(EXT_FLOPPY_BASE)) flp2_decoder
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.disk_in(disk2_in), .loading(flp2_loading), .write_ok(!disk2_wprot),
+	.disk_in(disk2_in), .loading(flp2_loading), .write_ok(!flp2_readonly),
 	.img_ds(img2_ds), .img_800k(img2_800k), .img_tags(img2_tags), .img_mfm(img2_mfm), .img_hd(img2_hd), .ds_eff(ds2_eff),
 	.arc_done(arc2_done && moof2_bytes == 0), .arc_side(arc2_side), .arc_start(arc2_start), .arc_end(arc2_end),
 	.arc_whole(arc2_whole), .trk_cells(trk2_cells), .cyl(disk2_cyl),
@@ -760,7 +771,7 @@ assign de2_wdata = moof2_req ? moof2_data : sector2_data;
 se30_flp_sdwriter #(.BASE(EXT_FLOPPY_BASE)) flp2_sdwriter
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[1]), .loading(flp2_loading), .write_ok(!disk2_wprot),
+	.img_mounted(img_mounted[1]), .loading(flp2_loading), .write_ok(!flp2_readonly),
 	.dc42(flp2_dc42), .img_tags(img2_tags), .img_800k(img2_800k), .file_blks(flp2_blks),
 	.moof(moof2_bytes != 0),
 	.cm_done(moof2_commit || cm2_done), .cm_blk(moof2_commit ? moof2_lba : {1'b0, cm2_blk}), .cm_ready(cm2_ready),
