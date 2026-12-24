@@ -9,7 +9,7 @@
 // RBV's three address pins (A0, A1, A4: S 6.1) put on the same register: a
 // /POWEROFF of a few microseconds, and a real IIci goes off (2026-11-17).  Off: `off` holds the machine and darkens the screen until the
 // keyboard's Power key or the OSD's reset (the IIcx's /POWERON).  With the
-// rear switch locked on (`locked`, the OSD's "Power switch"), the supply
+// rear switch locked on (`locked`, the OSD's "After Shut Down"), the supply
 // comes straight back - the IIcx restarts: `restart` is one clock, which
 // the top folds into its reset.  The clock chip and its PRAM run on, as the
 // battery keeps them.

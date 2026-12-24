@@ -157,9 +157,11 @@ localparam CONF_STR = {
 `else
 	"MACIICX;;",
 `endif
-	"S6,DSKIM*DC*MO*,Floppy 1;",
 `ifdef SE30_EXT_DRIVE
+	"S6,DSKIM*DC*MO*,Floppy 1;",
 	"S8,DSKIM*DC*MO*,Floppy 2;",
+`else
+	"S6,DSKIM*DC*MO*,Floppy;",
 `endif
 	// Taken at mount, like the tab on a real disk: remount to change it.
 	"O[13],Floppy Write Protect,Off,On;",
@@ -187,19 +189,24 @@ localparam CONF_STR = {
 	"P1O[2:1],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P1O[9:8],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 
+	"P2,Input;",
+	"P2-;",
+	"P2O[7:6],Mouse speed,Normal,/2,/4,/8;",
+	"P2O[17],Swap Alt/Win keys,No,Yes;",
+
 	// Load ROM sends a system ROM into boot0's slot (index 0: ext 0, file
 	// 0); only ROM, as a second extension would arrive at index $40.  FC
 	// remembers the file (<core>.f0) and Main loads it at every start in
 	// place of boot0.rom, so the choice sticks.
-	"P2,Advanced;",
-	"P2-;",
-	"P2FC0,ROM,Load ROM;",
-	"P2-;",
-	"P2SC2,NVR,PRAM image;",
-	"P2R[3],Clear PRAM and reset;",
-	"P2-;",
-	"P2O[7:6],Mouse speed,Normal,/2,/4,/8;",
-	"P2O[5],Power switch,Normal,Locked on;",
+	"P3,Advanced;",
+	"P3-;",
+	"P3FC0,ROM,Load ROM;",
+	"P3-;",
+	"P3SC2,NVR,PRAM image;",
+	"P3R[3],Clear PRAM and reset;",
+	"P3-;",
+	"P3R[14],Interrupt (NMI);",
+	"P3O[5],After Shut Down,Stay off,Restart;",
 	"-;",
 
 	"h3-,Changes pending;",
@@ -212,6 +219,7 @@ localparam CONF_STR = {
 wire   [1:0] buttons;
 wire [127:0] status;
 wire  [10:0] ps2_key;
+wire  [10:0] ps2_key_m;                    // ps2_key after the OSD's "Swap Alt/Win keys"
 wire  [24:0] ps2_mouse;
 wire  [24:0] ps2_mouse_s;                  // ps2_mouse at the OSD's "Mouse speed"
 wire  [32:0] TIMESTAMP;
@@ -380,8 +388,9 @@ always @(posedge clk_sys) lock_s <= {lock_s[0], pll_locked};
 // Soft power: Shut Down drives /POWEROFF (VIA2 PB2) low and the supply goes
 // off 2 ms later.  Off, the machine is held and the screen dark until the
 // keyboard's Power key (the PS/2 ACPI Power key) or the OSD's reset.  With
-// the rear switch locked on (the OSD's "Power switch"), the machine
-// restarts instead.  PRAM is kept, as the battery keeps it.
+// the OSD's "After Shut Down" at Restart, the machine restarts instead, as
+// a IIcx does with its rear switch locked on.  PRAM is kept, as the battery
+// keeps it.
 reg         machine_reset_n = 0;
 wire        poweroff_req, pwr_off, pwr_restart;
 reg         pwr_key_q = 0;
@@ -902,6 +911,31 @@ end
 // before the ADB mouse takes them (rtl/se30_adb_dev.v, se30_mouse_speed).
 se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mouse), .ps2_out(ps2_mouse_s));
 
+// The OSD's "Swap Alt/Win keys": Alt gives Option and the Windows keys
+// Command, instead of the Apple keyboard's positions.
+wire   [8:0] key_sc = ps2_key[8:0];
+assign ps2_key_m = {ps2_key[10:9], !status[17] ? key_sc :
+                    key_sc == 9'h011 ? 9'h11F : key_sc == 9'h111 ? 9'h127 :
+                    key_sc == 9'h11F ? 9'h011 : key_sc == 9'h127 ? 9'h111 : key_sc};
+
+// The programmer's interrupt switch (the OSD's "Interrupt (NMI)"): level 7
+// until the CPU acknowledges it, so that one press is one interrupt - the
+// kernel takes level 7 again for as long as it is held.  Dropped after 2 ms
+// if the CPU never answers (halted, say).
+reg         nmi_req = 0, nmi_osd_q = 0;
+reg  [15:0] nmi_to = 0;
+wire        nmi_iack = dbg_fc == 3'd7 && dbg_addr[19:16] == 4'hF && dbg_addr[3:1] == 3'd7;
+always @(posedge clk_sys) begin
+	nmi_osd_q <= status[14];
+	if (!machine_reset_n) nmi_req <= 0;
+	else if (status[14] && !nmi_osd_q) begin
+		nmi_req <= 1;
+		nmi_to  <= '1;
+	end
+	else if (nmi_iack || nmi_to == 0) nmi_req <= 0;
+	else nmi_to <= nmi_to - 1'd1;
+end
+
 se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX),
 	.CPU020(CPU020), .TOBY_SDRAM(TOBY_SDRAM)) machine
 (
@@ -916,11 +950,11 @@ se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX),
 	.sc_req(sc_req), .sc_urgent(sc_urgent), .sc_addr(sc_addr), .sc_take(sc_take), .sc_valid(sc_valid), .sc_data(sc_data),
 	.vidout(vidout), .rgb(rgb), .dbg_card(dbg_card), .hsync_n(hsync_n), .vsync_n(vsync_n), .hblank(hblank), .vblank(vblank),
 	.dbg_tr_addr(dbg_tr_addr), .dbg_tr_data(dbg_tr_data), .dbg_tr_wptr(dbg_tr_wptr),
-	.nmi_n(1'b1),
+	.nmi_n(!nmi_req),
 	.pace_en(1'b1),
 	.dbg_addr(dbg_addr), .dbg_fc(dbg_fc), .dbg_as_n(dbg_as_n), .dbg_rw_n(dbg_rw_n),
 	.dbg_dsack_n(dbg_dsack_n), .dbg_berr(dbg_berr), .dbg_halted(dbg_halted), .reset_out_n(reset_out_n),
-	.ps2_key(ps2_key), .ps2_mouse(ps2_mouse_s), .timestamp(TIMESTAMP),
+	.ps2_key(ps2_key_m), .ps2_mouse(ps2_mouse_s), .timestamp(TIMESTAMP),
 	.pram_h_we(pram_h_we), .pram_h_addr(pram_h_addr), .pram_h_wdata(pram_h_wdata), .pram_h_raddr(pram_h_raddr),
 	.pram_h_rdata(pram_h_rdata), .pram_wr(pram_wr),
 	.adb_pm_we(adb_pm_we), .adb_pm_waddr(adb_pm_waddr), .adb_pm_wdata(adb_pm_wdata),
