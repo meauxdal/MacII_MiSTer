@@ -106,6 +106,8 @@ make dsk             # produces build/payload_iotest_dsk.bin + boot_stub.bin
 partition 1. `build_dsk.sh` creates a fresh 800 KB HFS floppy from
 scratch.
 
+The finished `.hda` images are not in this repository, because a bootable one contains Apple's SCSI driver. Build them here from your own template disk; the floppy images are in each `fixtures` folder.
+
 **Read-only vs full mode (`IOTEST_MODE`).** Each size test has two
 phases:
 
