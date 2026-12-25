@@ -164,7 +164,7 @@ localparam CONF_STR = {
 	"S6,DSKIM*DC*MO*,Floppy;",
 `endif
 	// Live, and off by default to keep images safe
-	"O[13],Floppy Write,Off,On;",
+	"O[13],Floppy write,Off,On;",
 	"-;",
 	"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
 	"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
@@ -544,7 +544,7 @@ wire [31:0] sc_data;
 wire [15:0] dk_wdata, dk_rdata;
 wire [15:0] ld_dbg, en_dbg;
 // Each drive's /WRTPRT, which also gates its recording: the image is read-only
-// (latched at mount), or the OSD's Floppy Write is off.  The option is live,
+// (latched at mount), or the OSD's Floppy write is off.  The option is live,
 // but a change waits for half a second with nothing recorded, so that it
 // never cuts into a sector or a run of them.  What was recorded before a
 // change to Off still goes to the SD card: the chain behind the drive looks
