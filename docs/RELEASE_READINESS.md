@@ -49,7 +49,7 @@ If it crashes with MacsBug installed, photograph the registers before any reset,
 ## Before publishing
 
 - [x] Files that belong to others, and a list of private network addresses, are out of the current version (2026-12-25): Motorola's 68020 and 68881 manuals, a copied web page, `docs/My Mac II specs.md`, and the six test hard disk images with Apple's SCSI driver. They are still in the public history, so a MiSTer-devel repository should start without it.
-- [ ] `releases/empty_hdd.zip` contains Apple's SCSI driver too. It is the same file the MacPlus and MacLC repositories have. Keep it or leave it out.
+- [x] `releases/empty_hdd.zip`, which has Apple's SCSI driver too, and the unused `bin2dsk.sh` are out as well (2026-12-25). The readme points to Disk Jockey for blank disks.
 - [ ] Copy A16 to `releases/MacII_20261225.rbf`, unchanged.
 - [ ] Bring `main` up to `drop-iix`. It is a fast-forward.
 - [ ] The core has no MiSTer-devel repository yet. It joins the official distribution once it has one.

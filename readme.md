@@ -54,7 +54,7 @@ If you used an older test version of this core, move its `boot1.rom` and `boot2.
 
 ## Disks
 
-- **Hard disks** (`.img`, `.vhd`, `.hda`) are at SCSI IDs 0 and 1. An image needs an Apple partition map and driver; `releases/empty_hdd.zip` holds an empty 20 MB one. Never mount the same file in both slots, and don't use a file that is read-only: the Mac isn't told, and what it writes is lost.
+- **Hard disks** (`.img`, `.vhd`, `.hda`) are at SCSI IDs 0 and 1. An image needs an Apple partition map and driver, and [Disk Jockey](https://diskjockey.onegeekarmy.eu/) makes one that has both. Never mount the same file in both slots, and don't use a file that is read-only: the Mac isn't told, and what it writes is lost.
 - **CD-ROM** (`.iso`, `.toast`) is at SCSI ID 3, for data discs. The System needs Apple's CD-ROM extension to read them.
 - **Floppies** can be raw images (`.dsk`, `.img`), DiskCopy 4.2 or MOOF. They are write-protected until **Floppy write** is turned on. Set it before you mount the disk, and don't turn it off while the Mac is writing. Eject a disk from within the Mac before mounting another.
 
