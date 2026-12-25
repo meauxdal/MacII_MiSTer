@@ -438,14 +438,17 @@ always @(posedge clk_sys) if (!machine_reset_n) ram_size <= ram_want;
 wire        mmu_want = CPU020 && status[12];
 reg         mmu851 = 0;
 always @(posedge clk_sys) if (!machine_reset_n) mmu851 <= mmu_want;
-// "Changes pending" (menumask bit 3) while either differs from what runs
-wire        pending = (ram_size != ram_want) || (mmu851 != mmu_want);
+// "Changes pending" (menumask bit 3) while either differs from what runs,
+// or a PRAM image picked in the OSD waits for the reset
+wire        pram_pending;
+wire        pending = (ram_size != ram_want) || (mmu851 != mmu_want) || pram_pending;
 assign      menumask = {12'd0, pending, mem_max == 2'd3, mem_max == 2'd2, mem_max == 2'd1};
 
 ///////////////////////   PERSISTENT PRAM   //////////////////////
 // The RTC's 256 bytes in one sector of the PRAM image, Main's SC2 (the LC
-// core's model): loaded when the image mounts, saved ~2 s after the Mac's
-// last PRAM write and when the OSD opens, wiped from the OSD.
+// core's model): loaded when the image mounts, or at the next reset when it
+// is picked in the OSD while the Mac runs; saved ~2 s after the Mac's last
+// PRAM write and when the OSD opens; wiped from the OSD.
 
 wire        pram_sd_rd, pram_sd_wr, pram_ready, pram_restart;
 wire [15:0] pram_sd_din;
@@ -455,7 +458,7 @@ wire [15:0] dbg_pram;
 
 se30_pram pram (
 	.clk(clk_sys), .reset(!lock_s[1]),
-	.osd_open(OSD_STATUS), .wipe(status[3]),
+	.osd_open(OSD_STATUS), .wipe(status[3]), .running(machine_reset_n), .pending(pram_pending),
 	.img_mounted(img_mounted[5]), .img_present(img_size != 64'd0),
 	.sd_rd(pram_sd_rd), .sd_wr(pram_sd_wr), .sd_ack(sd_ack[5]), .sd_buff_addr(sd_buff_addr[7:0]),
 	.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr), .sd_buff_din(pram_sd_din),

@@ -2,20 +2,27 @@
 // sector of an hps_io slot (SE30_PLAN.md 13.2).
 //
 // WHERE IT COMES FROM
-//   The MacLC core's PRAM block (MacLC.sv, 045f896, lines 319-520), which
-//   it follows event for event, as its own module so sim/pram can drive
-//   it.  The LC copies into its Egret's pram[]; here the RAM is the RTC's
+//   The MacLC core's PRAM block (MacLC.sv, 045f896, lines 319-520), as its
+//   own module so MacII_MiSTer's sim/pram can drive it.  The LC copies into
+//   its Egret's pram[]; here the RAM is the RTC's
 //   (se30_rtc.v's host port), and the transfers go through a word buffer.
 //
 // WHAT IT DOES
 //   - LOAD, on the slot's mount pulse with a size: sector 0 is read into
 //     the buffer, then its first 256 bytes are written into the RTC.
+//   - PENDING: an image picked in the OSD while the machine runs is not
+//     loaded until the machine is next held in reset (RUNNING low), as in
+//     the LC, Plus and Portable.  READY falls for that load, so the machine
+//     stays held until the new PRAM is in.  Ejecting cancels it.  Until an
+//     image has been loaded nothing is saved to it, so the running Mac's
+//     PRAM never lands in a file just picked, nor over one that failed to
+//     load.
 //   - READY, for the top's reset hold: high once a load has landed, at once
 //     on a mount without a size (no image), and after BACKSTOP clocks
 //     whatever happens - a missing or slow file never holds the boot.
 //   - A read the HPS does not serve within WD clocks is asked again, three
 //     times, then given up (the machine boots on zero PRAM).
-//   - A load landing after READY has risen (a slow mount, or a manual one)
+//   - A load landing after READY has risen (a slow mount at core start)
 //     pulses RESTART, so the machine comes up on the PRAM just loaded.
 //   - SAVE: the RTC's 256 bytes, then zero padding, to sector 0 - SETTLE
 //     clocks after the Mac's last write to PRAM (each write restarts the
@@ -23,14 +30,17 @@
 //     PRAM changed since the last save.  The change flag is cleared as a
 //     save starts, so a write during it makes another.
 //   - WIPE (the OSD item): zero the RTC's RAM, save the zeros (when an
-//     image is mounted), and pulse RESTART.  The ROM then finds neither
-//     the validity byte $A8 nor 'NuMc' and writes its defaults (plan 6.7),
-//     as after a new battery.
+//     image is mounted, one still pending included), and pulse RESTART.
+//     The ROM then finds neither the validity byte $A8 nor 'NuMc' and
+//     writes its defaults (plan 6.7), as after a new battery.
 //   The seconds are not kept: the clock comes from the HPS at core load.
 //
 // THE HPS HANDSHAKE (as scsi.v and the LC): a request is dropped when
 //   sd_ack rises; the sector is done when sd_ack falls.  The words stream
-//   by sd_buff_addr (WIDE, 256 words, low byte first).
+//   by sd_buff_addr (WIDE, 256 words, low byte first).  hps_io holds
+//   img_mounted for the rest of its transfer, many clocks, so a mount is
+//   its rising edge.  Main switches the file at the mount, so a request
+//   still open then is dropped.
 
 `timescale 1ns/1ps
 
@@ -38,6 +48,7 @@ module se30_pram #(
   parameter integer SETTLE   = 62_668_800,   // ~2 s at clk_sys: the save after the last write
   parameter integer WD       = 62_668_800,   // ~2 s: a load the HPS does not serve
   parameter integer BACKSTOP = 188_006_400,  // ~6 s: READY whatever happens
+  parameter integer RECENT   = 31_334_400,   // ~1 s: a mount this soon after the OSD closed is a pick
   parameter integer RST_LEN  = 64            // clocks of RESTART
 ) (
   input             clk,
@@ -45,6 +56,7 @@ module se30_pram #(
 
   input             osd_open,          // hps_io's OSD_STATUS
   input             wipe,              // the OSD item (a status bit; acted on its rising edge)
+  input             running,           // the machine is out of reset
 
   // the hps_io slot
   input             img_mounted,
@@ -67,6 +79,7 @@ module se30_pram #(
 
   output reg        ready,
   output            restart,
+  output reg        pending,           // a picked image waits for the next reset
   output     [15:0] dbg                // {state, ena, dirty, ready, loads[2:0], saves[5:0]}
 );
 
@@ -103,13 +116,20 @@ module se30_pram #(
   assign sd_buff_din = hpad ? 16'h0000 : hq;
 
   reg  [9:0] n;                        // byte / step counter
-  reg        ena, dirty, ack_q, osd_q, wipe_q;
+  reg        sel;                      // an image is mounted
+  reg        ena;                      // ... and loaded, so it takes saves
+  reg        stale;                    // a mount came while a load was being copied
+  reg        dirty, ack_q, osd_q, wipe_q, mnt_q;
   reg        load_pend, flush_pend, wipe_pend, rst_after, restart_after;
-  reg [27:0] settle, wd, backstop;
+  reg [27:0] settle, wd, backstop, recent;
   reg  [1:0] tries;
   reg  [7:0] rst_cnt;
   reg  [2:0] n_loads;
   reg  [5:0] n_saves;
+
+  // Main closes the OSD just before it reports the file picked in it
+  wire mount  = img_mounted && !mnt_q;
+  wire picked = osd_open || recent != 28'd0;
 
   assign restart = rst_cnt != 8'd0;
   assign dbg = {st, ena, dirty, ready, n_loads, n_saves};
@@ -122,30 +142,42 @@ module se30_pram #(
       settle <= 0; wd <= 0; backstop <= 0; tries <= 0; rst_cnt <= 0; n <= 0;
       n_loads <= 0; n_saves <= 0; h_addr <= 0; h_wdata <= 0; h_raddr <= 0;
       bw_addr <= 0; bw_data <= 0;
+      sel <= 0; stale <= 0; mnt_q <= 0; recent <= 0; pending <= 0;
     end else begin
-      ack_q <= sd_ack; osd_q <= osd_open; wipe_q <= wipe;
+      ack_q <= sd_ack; osd_q <= osd_open; wipe_q <= wipe; mnt_q <= img_mounted;
       h_we <= 0; bw_we <= 0;
       if (rst_cnt != 8'd0) rst_cnt <= rst_cnt - 8'd1;
 
       // the events
-      if (img_mounted) begin
-        ena <= img_present;
-        if (img_present) load_pend <= 1;
-        else ready <= 1;               // no image: nothing to wait for
-      end
+      if (osd_open) recent <= RECENT;
+      else if (recent != 28'd0) recent <= recent - 28'd1;
       if (pram_wr) begin dirty <= 1; settle <= SETTLE; end
       else if (settle > 28'd1) settle <= settle - 28'd1;
       else if (settle == 28'd1) begin settle <= 0; if (dirty && ena) flush_pend <= 1; end
       if (osd_open && !osd_q && dirty && ena) flush_pend <= 1;
       if (wipe && !wipe_q) wipe_pend <= 1;
+      if (mount) begin
+        sel <= img_present; ena <= 0; flush_pend <= 0;
+        load_pend <= img_present && !picked;
+        pending   <= img_present && picked;
+        if (st == S_LD_CPY || st == S_LD_FIN) stale <= 1;
+        else if (!img_present) ready <= 1;   // no image: nothing to wait for
+      end else if (pending && !running) begin
+        pending <= 0; load_pend <= 1; ready <= 0; backstop <= 0;
+      end
       if (!ready && st != S_LD_CPY && st != S_LD_FIN) begin
         if (backstop >= BACKSTOP) ready <= 1; else backstop <= backstop + 28'd1;
       end
 
-      case (st)
+      if (mount && st != S_LD_CPY && st != S_LD_FIN && st != S_CLR) begin
+        sd_rd <= 0; sd_wr <= 0; st <= S_IDLE;
+        if (rst_after) begin rst_after <= 0; ready <= 1; rst_cnt <= RST_LEN; end
+      end else case (st)
         S_IDLE:
-          if (wipe_pend) begin
+          if (sd_ack) ;                // a dropped request's transfer: let it end
+          else if (wipe_pend) begin
             wipe_pend <= 0; n <= 0; st <= S_CLR;
+            pending <= 0; load_pend <= 0; flush_pend <= 0; ena <= sel;
           end else if (load_pend) begin
             load_pend <= 0; sd_rd <= 1; wd <= 0; tries <= 0; st <= S_LD_RD;
           end else if (flush_pend) begin
@@ -184,10 +216,13 @@ module se30_pram #(
           endcase
         end
 
-        S_LD_FIN: begin
-          dirty <= 0; ena <= 1; ready <= 1; n_loads <= n_loads + 3'd1;
-          if (restart_after) begin restart_after <= 0; rst_cnt <= RST_LEN; end
-          st <= S_IDLE;
+        S_LD_FIN: if (!mount) begin
+          n_loads <= n_loads + 3'd1; stale <= 0; st <= S_IDLE;
+          if (!stale) begin dirty <= 0; ena <= 1; end
+          if (!load_pend) begin        // else a newer image is still to load
+            ready <= 1;
+            if (restart_after) begin restart_after <= 0; rst_cnt <= RST_LEN; end
+          end
         end
 
         // ---- save: the RTC's bytes into the buffer, then the sector
@@ -211,7 +246,7 @@ module se30_pram #(
         S_SV_DAT:
           if (ack_q && !sd_ack) begin
             n_saves <= n_saves + 6'd1;
-            if (rst_after) begin rst_after <= 0; rst_cnt <= RST_LEN; end
+            if (rst_after) begin rst_after <= 0; ready <= 1; rst_cnt <= RST_LEN; end
             st <= S_IDLE;
           end
 
@@ -221,8 +256,8 @@ module se30_pram #(
           n <= n + 10'd1;
           if (n == 10'd255) begin
             dirty <= 0;
-            if (ena) begin rst_after <= 1; n <= 0; st <= S_FILL; end
-            else begin rst_cnt <= RST_LEN; st <= S_IDLE; end
+            if (ena && !mount) begin rst_after <= 1; n <= 0; st <= S_FILL; end
+            else begin ready <= 1; rst_cnt <= RST_LEN; st <= S_IDLE; end
           end
         end
 
