@@ -71,8 +71,8 @@
 //   pending holds the slot until a FRESTORE with bit 27 set (5.2.3.6); the
 //   MPU still in the slot's dialog (B_HOLD) gets it as take mid-instruction
 //   $1Dvv, and after XA the dialog waits again; else the next instruction
-//   gets take pre-instruction.  FMOVEM and the control registers do not
-//   report it and so wait while it holds the slot.
+//   gets take pre-instruction.  FMOVEM does not report it and so waits
+//   while it holds the slot.
 //
 // THE CU'S MOVES (UM Table 5-5, 5.1.2.2; plan 8.9.6 - item 7e-2)
 //   The fully concurrent FMOVEs - FPm,FPn; <ea>,FPn and FPm,<ea> in S, D
@@ -94,9 +94,10 @@
 //
 // EXCEPTIONS (UM 6.1.9-6.1.12, 7.4.2.5-7.4.2.6, 7.5.4; plan 8.6.10)
 //   The APU's end leaves EXC AND ENABLE's exception pending (fpu_trapvec).
-//   An arithmetic or conditional instruction initiated with one pending
-//   gets take pre-instruction $1Cvv (8.6.14 item 19: FMOVEM and FMOVE of
-//   the control registers do not report it); a store reports its own as
+//   An arithmetic or conditional instruction or an FMOVE of the control
+//   registers initiated with one pending gets take pre-instruction $1Cvv
+//   (FMOVEM does not report it, nor in M68881 mode does FMOVE of the
+//   control registers); a store reports its own as
 //   take mid-instruction $1Dvv at its end.  The acknowledge (XA) does not
 //   clear it (the 68882's rule): the primitive stays in the response
 //   register and every such instruction reports it again, until an FSAVE
@@ -122,10 +123,11 @@
 //   condition word has been accepted since the reset or a null restore
 //   (8.6.14 item 28); $0138 (come again) while the APU runs, latching a save
 //   request that stops it at its next checkpoint or cuts its END padding
-//   short; then $1FD4 (busy, 53 longwords) if it stopped at a checkpoint
-//   or the dialog is receiving an instruction's operands, else $1F38
-//   (idle, 14).  The frame streams from the chip's registers, frozen
-//   meanwhile, highest longword first; after the last the chip is idle
+//   short, or while the slot's instruction is about to start on the idle
+//   APU, latching none; then $1FD4 (busy, 53 longwords) if it stopped at
+//   a checkpoint or the dialog is receiving an instruction's operands,
+//   else $1F38 (idle, 14).  The frame streams from the chip's registers,
+//   frozen meanwhile, highest longword first; after the last the chip is idle
 //   with nothing pending.  A save read during a transfer answers $0238
 //   and changes nothing; AB then ends the transfer, and the rest of its
 //   operand accesses are acknowledged and ignored.  A command or condition
@@ -655,6 +657,9 @@ module se30_fpu #(
                      : (cu_cmd[15:13] == 3'd0) ? {4'd0, D_REG}
                      : (cu_cmd[15:13] == 3'd2 && (cu_cmd[12:10] == 3'd1 || cu_cmd[12:10] == 3'd5 ||
                                                   cu_cmd[12:10] == 3'd2)) ? {4'd0, D_MEM} : 8'd0;
+  // a save or restore access: the hand-off waits, and keeps the time it has
+  // spent
+  wire ho_wait = cs && ((a[4:1] == 4'b0010 && !M68881) || a[4:1] == 4'b0011);
   // the MPU may go: no hold, or a packed source's hold spent (or its
   // instruction ended), or FMOVECR ended
   wire hold_ok = !hold_on || (hold_end ? (apu_idle && !hv) : (apu_idle || hold_t >= P_HOLD));
@@ -1045,10 +1050,9 @@ module se30_fpu #(
       // still to come; a save or restore access in progress wins the edge.
       // A held move effect is applied first, and a CU write lands first.
       if (cu_v && apu_idle && !pend && !sv_req && !sv_on && !rs_on && bst != B_PCW &&
-          !hv && !fpb_we && cv_rdy && cu_v_q &&
-          !(cs && ((a[4:1] == 4'b0010 && !M68881) || a[4:1] == 4'b0011))) begin
-        if (ce && ho_el != 8'hFF) ho_el <= ho_el + 8'd1;
-        if (ho_el >= ho_need) begin
+          !hv && !fpb_we && cv_rdy && cu_v_q) begin
+        if (ce && !ho_wait && ho_el != 8'hFF) ho_el <= ho_el + 8'd1;
+        if (ho_el >= ho_need && !ho_wait) begin
           if (cu_cmd[15:13] != 3'd0 || cv_srcok)
             start_apu_f(cu_cmd[15:13] == 3'd0, cu_cmd, cv_src);
           else
@@ -1166,8 +1170,11 @@ module se30_fpu #(
                 B_IDLE:  rdata[31:16] = pend_rep ? take_prim : (apu_idle ? 16'h0802 : 16'h0900);
                 B_CMD:
                   // a pending exception first (the APU's instruction has
-                  // ended with it; any held in the CU waits behind it)
-                  if (apu_idle && pend && !(c_opclass[2])) begin
+                  // ended with it; any held in the CU waits behind it).
+                  // Moves of the control registers report it too: the IIvx's
+                  // ROM expects it of FMOVE FPSR,D1 ($40848070), and with a
+                  // move's effect held they would wait here for ever
+                  if (apu_idle && pend && (M68881 ? !c_opclass[2] : c_opclass[2:1] != 2'b11)) begin
                     rdata[31:16] = {8'h1C, pend_vec};
                     take_prim <= {8'h1C, pend_vec}; take_fline <= 1'b0;
                     pend_rep <= 1'b1; bst <= B_TAKE;
@@ -1175,8 +1182,8 @@ module se30_fpu #(
                                (hv && apu_idle && (!pend || c_opclass[2:1] == 2'b10)))
                     // the CU busy with a move in, reading FPm for this one,
                     // or (a): it waits; a held effect about to apply
-                    // (with one pending, FMOVE of the control registers
-                    // waits for the handler, as for the slot)
+                    // (in M68881 mode, with one pending, FMOVE of the control
+                    // registers waits for the handler)
                     rdata[31:16] = 16'h8900;
                   else if (cu_do_rr) begin
                     // FMOVE FPm,FPn by the CU (7e-2): FPn written, released
@@ -1343,6 +1350,11 @@ module se30_fpu #(
                 rdata[31:16] = {8'h00, IDLE_SIZE};                  // reset phase: null
               else if (M68881 && !f_initial && (cu_v || hv || mi != 2'd0))
                 // Do not latch sv_req here: it blocks hand-off and FPSR commit.
+                rdata[31:16] = {8'h01, IDLE_SIZE};
+              else if (cu_v && apu_idle && !pend && !sv_req && !f_initial)
+                // the idle APU's next instruction starts before the save is
+                // latched: the IIvx's ROM saves right after an FREM, and
+                // wants the frame of one under way
                 rdata[31:16] = {8'h01, IDLE_SIZE};
               else if (!(apu_idle || (apu_susp && !apu_go)) || mi != 2'd0 ||
                        (cu_v && !(cv_rdy && cu_v_q))) begin      // (or a CU move in, a conversion, 7e-3)
