@@ -12,10 +12,11 @@ if {$::quartus(nameofexecutable) eq "quartus_fit" && [get_current_revision] eq "
     set_max_delay -from $wrap_src -to $wrap_dst $wrap_target
     post_message "HDMI scaler vertical wrap fitter target $wrap_target ns"
 
-    # The horizontal end-of-line comparison enables all four stages of
-    # the vertical counter pipeline. Keep this path group separate.
+    # The horizontal end-of-line comparison wraps the horizontal counter and
+    # enables all four stages of the vertical counter pipeline. Keep this
+    # path group separate.
     set line_src [get_registers {ascal:ascal|o_hcpt[*]}]
-    set line_dst [get_registers {ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_vcpt_pre2[*] ascal:ascal|o_vcpt_pre[*] ascal:ascal|o_vcpt[*]}]
+    set line_dst [get_registers {ascal:ascal|o_hcpt[*] ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_vcpt_pre2[*] ascal:ascal|o_vcpt_pre[*] ascal:ascal|o_vcpt[*]}]
     set_max_delay -from $line_src -to $line_dst $wrap_target
     post_message "HDMI scaler horizontal wrap fitter target $wrap_target ns"
   }
