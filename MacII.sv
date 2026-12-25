@@ -207,8 +207,9 @@ localparam CONF_STR = {
 	"P3-;",
 	"P3R[14],Interrupt (NMI);",
 	"P3O[5],After Shut Down,Stay off,Restart;",
-	"-;",
 
+	// The notice takes the blank row's place, so nothing moves
+	"H3-;",
 	"h3-,Changes pending;",
 	"R[0],Apply and reset;",
 
