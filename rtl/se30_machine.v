@@ -84,7 +84,6 @@ module se30_machine #(
   parameter ROM_AW      = 16,                // the ROM's longword address bits (16 = 256 KB; 17 = 512 KB, the IIci ROM bench)
   parameter IICX        = 0,                 // the Macintosh IIcx build (plan Section 14): the card in slot $9 for the 1-bit video, its identity lines
   parameter CPU020      = 0,                 // 1: the Macintosh II's 68020 with no 68851 (tg68k.v CPU020)
-  parameter IIX         = 0,                 // 1 (with IICX): the Macintosh IIx's identity lines, VIA1 PA6 and VIA2 PB3 low
   parameter TOBY_SDRAM  = 0
 ) (
   input         clk,
@@ -179,7 +178,7 @@ module se30_machine #(
   input         trk_bit,               // its bit, a clock after trk_addr
   input  [17:0] moof_cells,
   input  [22:0] moof_period,
-  input         disk_wprot,            // the image is read-only: /WRTPRT (plan 5.15.3)
+  input         disk_wprot,            // read-only, or writes off: /WRTPRT (plan 5.15.3)
   input         disk_hd,               // the medium is high-density: $F (plan 5.13)
   output        trk_we,                // the drive records trk_wbit at trk_addr (5.15.3)
   output        trk_wbit,
@@ -258,7 +257,7 @@ module se30_machine #(
   output [15:0] dbg_scsi,              // PSCS: the SCSI bus (se30_scsi.v's dbg, plan 9.8)
   output [31:0] dbg_scc,               // PSCC: the SCC (se30_scc.v's dbg, plan 10.5)
   output [31:0] dbg_asc,               // PASC: the ASC (se30_asc.v's dbg, plan 11.3)
-  output  [1:0] dbg_fpu,               // PFPU: {the 68882 not idle, its APU running} (plan 10.4 item 4)
+  output  [1:0] dbg_fpu,               // PFPU: {FPU active, its APU running} (plan 10.4 item 4)
   output [35:0] dbg_pace,              // PPRF: the pace's per-instruction event (tg68k.v's dbg_pace, plan 10.4 item 4)
   output [15:0] audio_l,               // the ASC's channels, signed PCM after its volume (plan 11.3)
   output [15:0] audio_r
@@ -344,20 +343,26 @@ module se30_machine #(
     .overlay(overlay), .ramsiz(ramsiz), .hsync_n(hsync_n), .dbg_hs_wait(scsi_hs_wait));
 
   // ------------------------------------------------------------ the FPU
-  // MC68881 on the Mac II, MC68882 otherwise. Clocked by C16M (Guide
-  // p. 107), reset with the system - the RESET pin, which the CPU's RESET
-  // instruction also drives.  GLUE selects it on its CPU-space cycles.
-  se30_fpu #(
-    .M68881(CPU020 != 0),
-    .UROM_HEX({FPU_UCODE, "ucode.urom.hex"}), .NROM_HEX({FPU_UCODE, "ucode.nrom.hex"}),
-    .ENTRY_HEX({FPU_UCODE, "ucode.entry.hex"}), .KROM_HEX({FPU_UCODE, "ucode.krom.hex"}),
-    .NSEL_HEX({FPU_UCODE, "ucode.nsel.hex"}),
-    .CVT_HEX({FPU_UCODE, "ucode.cvt.hex"}), .CVSEL_HEX({FPU_UCODE, "ucode.cvsel.hex"}), .TADJ_HEX({FPU_UCODE, "ucode.tadj.hex"})
-  ) fpu (
-    .clk(clk), .ce(c16_en), .reset(!(reset_n && reset_out_n)),
-    .cs(fpu_sel), .rw(cpu_rw_n), .a(cpu_addr[4:0]), .din(cpu_dout), .dout(fpu_rdata),
-    .dsack_n(fpu_dsack_n),
-    .dbg_exop(), .dbg_clocks(), .dbg_err(), .dbg_state(), .dbg_busy(dbg_fpu));
+  // Both Mac II MMU configurations use the same 68881 socket.
+  generate if (CPU020) begin : g_881
+    macii_68881 fpu (
+      .clk(clk), .ce(c16_en), .ce_n(KCLK ? phi1 : phi2), .reset_n(reset_n && reset_out_n),
+      .sel(fpu_sel), .as_n(cpu_as_n), .ds_n(cpu_ds_n), .rw(cpu_rw_n),
+      .a(cpu_addr[4:1]), .din(cpu_dout), .dout(fpu_rdata),
+      .dsack_n(fpu_dsack_n), .dbg_busy(dbg_fpu));
+  end else begin : g_882
+    se30_fpu #(
+      .M68881(1'b0),
+      .UROM_HEX({FPU_UCODE, "ucode.urom.hex"}), .NROM_HEX({FPU_UCODE, "ucode.nrom.hex"}),
+      .ENTRY_HEX({FPU_UCODE, "ucode.entry.hex"}), .KROM_HEX({FPU_UCODE, "ucode.krom.hex"}),
+      .NSEL_HEX({FPU_UCODE, "ucode.nsel.hex"}),
+      .CVT_HEX({FPU_UCODE, "ucode.cvt.hex"}), .CVSEL_HEX({FPU_UCODE, "ucode.cvsel.hex"}), .TADJ_HEX({FPU_UCODE, "ucode.tadj.hex"})
+    ) fpu (
+      .clk(clk), .ce(c16_en), .reset(!(reset_n && reset_out_n)),
+      .cs(fpu_sel), .rw(cpu_rw_n), .a(cpu_addr[4:0]), .din(cpu_dout), .dout(fpu_rdata),
+      .dsack_n(fpu_dsack_n),
+      .dbg_exop(), .dbg_clocks(), .dbg_err(), .dbg_state(), .dbg_busy(dbg_fpu));
+  end endgenerate
 
   // ------------------------------------------------- the memory port
   // one access a cycle, RAM or ROM by GLUE's decode; the controller's
@@ -409,17 +414,15 @@ module se30_machine #(
   // machine does not decode - and with the IIcx's pull-up it polled that
   // empty address forever, before the chime (sim/machine, 2026-12-05).
   // PA4 must stay high as an input: it is OVERLAY (below) out of reset.
-  // The IIx reads PA6 low as well (MAME maciix: $81).
-  wire  [7:0] via1_pa_ext = {scc_w_req_n, !(CPU020 || IIX), 6'h3F};
+  wire  [7:0] via1_pa_ext = {scc_w_req_n, !CPU020, 6'h3F};
   wire  [7:0] via1_pb_ext = {4'b1111, adb_int_n, 2'b11, rtc_d};   // PB3 ADB-INT*, PB0 the clock's data; the rest undriven or outputs
   // the IIcx (plan 14.2 items 2-3): IRQ*1 is slot $9's card; PB3 is open (reads 1), which with PA6's
   // pull-up makes box flag 2.  The Mac II (CPU020, with IICX) has the same lines: its ROM reads no
   // straps, IRQ*6-1 are its six slots $E-$9 (only $9 filled) and PB3 is the HMMU's mode (below).
   // The universal ROM ($97221136) tells its machines apart by {PA6, PB3}: IIx 00, II FDHD 01,
   // IIcx 11, SE/30 10 (MAME macii.cpp: via_in_a $81 / iicx $C1, iix_via2_in_b $87 / via2_in_b $CF).
-  // The IIx (IIX) is the IIcx build with both low; IRQ*6-1 are its six slots, as on the Mac II
   wire  [7:0] via2_pa_ext = IICX ? {2'b11, 5'b11111, card_irq_n} : {2'b11, irq6_n, 5'b11111};   // RAMSIZ undriven; IRQ*6 the video's latch; IRQ*5-1 the empty PDS
-  wire  [7:0] via2_pb_ext = IICX ? {2'b10, nb_tm, !IIX, 3'b111} : 8'b1011_0111;   // PB6 SNDEXT* tied low; PB3 low on the SE/30 and IIx, open on the IIcx; PB5/PB4 the NuChip's status (the SE/30's empty PDS: high)
+  wire  [7:0] via2_pb_ext = IICX ? {2'b10, nb_tm, 1'b1, 3'b111} : 8'b1011_0111;   // PB6 SNDEXT* tied low; PB3 low on the SE/30, open on the IIcx; PB5/PB4 the NuChip's status (the SE/30's empty PDS: high)
   wire  [7:0] via1_pa_pin = (via1_pa_oe & via1_pa_out) | (~via1_pa_oe & via1_pa_ext);
   wire  [7:0] via1_pb_pin = (via1_pb_oe & via1_pb_out) | (~via1_pb_oe & via1_pb_ext);
   wire  [7:0] via2_pa_pin = (via2_pa_oe & via2_pa_out) | (~via2_pa_oe & via2_pa_ext);

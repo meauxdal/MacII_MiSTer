@@ -5,7 +5,7 @@
 //  image chain and the SDRAM controller around rtl/se30_machine.v, the
 //  logic board.  The board is Daniel Baum's SE/30 machine (MacSE30_MiSTer)
 //  with its NuBus video-card platform; this core builds it as a Macintosh
-//  II, IIx or IIcx.  Written from Template_MiSTer's emu shell; the reset
+//  II or IIcx.  Written from Template_MiSTer's emu shell; the reset
 //  and download rules follow MacLC_MiSTer.
 //
 //  Copyright (C) 2026 Daniel Baum
@@ -68,10 +68,8 @@ assign BUTTONS   = 0;
 //                     (OSD "MMU"); 8 MB.  boot0.rom is the universal ROM
 //                     ($97221136, the II FDHD) or the original II's Rev B
 //                     ($9779D2C4), which sizes only 1 Mbit SIMMs.
-//   MACIIX            the Macintosh IIx: the 68030, the universal ROM, its
-//                     own identity lines (VIA1 PA6, VIA2 PB3 low).
 //   MACIICX           the Macintosh IIcx: the 68030 and the IIcx ROM.
-// All three carry the Macintosh II Video Card (Toby) in NuBus slot $9,
+// Both carry the Macintosh II Video Card (Toby) in NuBus slot $9,
 // with its declaration ROM as boot3.rom, and the IIcx's soft power.
 //
 // Features:
@@ -98,11 +96,6 @@ assign BUTTONS   = 0;
 localparam CPU020 = 1;
 `else
 localparam CPU020 = 0;
-`endif
-`ifdef MACIIX
-localparam IIX = 1;
-`else
-localparam IIX = 0;
 `endif
 localparam IICX = 1;                    // se30_machine's card platform flag
 
@@ -161,17 +154,17 @@ localparam JTRACE = 0;
 localparam CONF_STR = {
 `ifdef MACII
 	"MACII;;",
-`elsif MACIIX
-	"MACIIX;;",
 `else
 	"MACIICX;;",
 `endif
-	"S6,DSKIM*DC*MO*,Floppy 1;",
 `ifdef SE30_EXT_DRIVE
+	"S6,DSKIM*DC*MO*,Floppy 1;",
 	"S8,DSKIM*DC*MO*,Floppy 2;",
+`else
+	"S6,DSKIM*DC*MO*,Floppy;",
 `endif
-	// Taken at mount, like the tab on a real disk: remount to change it.
-	"O[13],Floppy Write Protect,Off,On;",
+	// Live, and off by default to keep images safe
+	"O[13],Floppy write,Off,On;",
 	"-;",
 	"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
 	"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
@@ -196,21 +189,27 @@ localparam CONF_STR = {
 	"P1O[2:1],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P1O[9:8],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 
+	"P2,Input;",
+	"P2-;",
+	"P2O[7:6],Mouse speed,Normal,/2,/4,/8;",
+	"P2O[17],Swap Alt/Win keys,No,Yes;",
+
 	// Load ROM sends a system ROM into boot0's slot (index 0: ext 0, file
 	// 0); only ROM, as a second extension would arrive at index $40.  FC
 	// remembers the file (<core>.f0) and Main loads it at every start in
 	// place of boot0.rom, so the choice sticks.
-	"P2,Advanced;",
-	"P2-;",
-	"P2FC0,ROM,Load ROM;",
-	"P2-;",
-	"P2SC2,NVR,PRAM image;",
-	"P2R[3],Clear PRAM and reset;",
-	"P2-;",
-	"P2O[7:6],Mouse speed,Normal,/2,/4,/8;",
-	"P2O[5],Power switch,Normal,Locked on;",
-	"-;",
+	"P3,Advanced;",
+	"P3-;",
+	"P3FC0,ROM,Load ROM;",
+	"P3-;",
+	"P3SC2,NVR,PRAM image;",
+	"P3R[3],Clear PRAM and reset;",
+	"P3-;",
+	"P3R[14],Interrupt (NMI);",
+	"P3O[5],After Shut Down,Stay off,Restart;",
 
+	// The notice takes the blank row's place, so nothing moves
+	"H3-;",
 	"h3-,Changes pending;",
 	"R[0],Apply and reset;",
 
@@ -221,6 +220,7 @@ localparam CONF_STR = {
 wire   [1:0] buttons;
 wire [127:0] status;
 wire  [10:0] ps2_key;
+wire  [10:0] ps2_key_m;                    // ps2_key after the OSD's "Swap Alt/Win keys"
 wire  [24:0] ps2_mouse;
 wire  [24:0] ps2_mouse_s;                  // ps2_mouse at the OSD's "Mouse speed"
 wire  [32:0] TIMESTAMP;
@@ -389,8 +389,9 @@ always @(posedge clk_sys) lock_s <= {lock_s[0], pll_locked};
 // Soft power: Shut Down drives /POWEROFF (VIA2 PB2) low and the supply goes
 // off 2 ms later.  Off, the machine is held and the screen dark until the
 // keyboard's Power key (the PS/2 ACPI Power key) or the OSD's reset.  With
-// the rear switch locked on (the OSD's "Power switch"), the machine
-// restarts instead.  PRAM is kept, as the battery keeps it.
+// the OSD's "After Shut Down" at Restart, the machine restarts instead, as
+// a IIcx does with its rear switch locked on.  PRAM is kept, as the battery
+// keeps it.
 reg         machine_reset_n = 0;
 wire        poweroff_req, pwr_off, pwr_restart;
 reg         pwr_key_q = 0;
@@ -417,7 +418,7 @@ always @(posedge clk_sys) begin
 	else machine_reset_n <= 1;
 end
 
-// The memory option (IIx and IIcx; the Mac II is fixed at 8 MB, as its HMMU
+// The memory option (the IIcx; the Mac II is fixed at 8 MB, as its HMMU
 // addresses 24 bits): the SIMMs change only while the machine is held, as
 // fitting them is a power-off job; the ROM sizes RAM afresh on every reset,
 // so "Reset and apply" is enough.  The OSD offers what the fitted module
@@ -437,14 +438,17 @@ always @(posedge clk_sys) if (!machine_reset_n) ram_size <= ram_want;
 wire        mmu_want = CPU020 && status[12];
 reg         mmu851 = 0;
 always @(posedge clk_sys) if (!machine_reset_n) mmu851 <= mmu_want;
-// "Changes pending" (menumask bit 3) while either differs from what runs
-wire        pending = (ram_size != ram_want) || (mmu851 != mmu_want);
+// "Changes pending" (menumask bit 3) while either differs from what runs,
+// or a PRAM image picked in the OSD waits for the reset
+wire        pram_pending;
+wire        pending = (ram_size != ram_want) || (mmu851 != mmu_want) || pram_pending;
 assign      menumask = {12'd0, pending, mem_max == 2'd3, mem_max == 2'd2, mem_max == 2'd1};
 
 ///////////////////////   PERSISTENT PRAM   //////////////////////
 // The RTC's 256 bytes in one sector of the PRAM image, Main's SC2 (the LC
-// core's model): loaded when the image mounts, saved ~2 s after the Mac's
-// last PRAM write and when the OSD opens, wiped from the OSD.
+// core's model): loaded when the image mounts, or at the next reset when it
+// is picked in the OSD while the Mac runs; saved ~2 s after the Mac's last
+// PRAM write and when the OSD opens; wiped from the OSD.
 
 wire        pram_sd_rd, pram_sd_wr, pram_ready, pram_restart;
 wire [15:0] pram_sd_din;
@@ -454,7 +458,7 @@ wire [15:0] dbg_pram;
 
 se30_pram pram (
 	.clk(clk_sys), .reset(!lock_s[1]),
-	.osd_open(OSD_STATUS), .wipe(status[3]),
+	.osd_open(OSD_STATUS), .wipe(status[3]), .running(machine_reset_n), .pending(pram_pending),
 	.img_mounted(img_mounted[5]), .img_present(img_size != 64'd0),
 	.sd_rd(pram_sd_rd), .sd_wr(pram_sd_wr), .sd_ack(sd_ack[5]), .sd_buff_addr(sd_buff_addr[7:0]),
 	.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr), .sd_buff_din(pram_sd_din),
@@ -542,10 +546,15 @@ wire [22:2] sc_addr;
 wire [31:0] sc_data;
 wire [15:0] dk_wdata, dk_rdata;
 wire [15:0] ld_dbg, en_dbg;
-// writing (GCR and MFM): the drive's recording and arcs, the
-// decoder and the SD writer; a disk is protected when mounted read-only or
-// with the OSD's Floppy Write Protect on (both latched at mount)
-wire        disk_wprot = flp_readonly;
+// Each drive's /WRTPRT, which also gates its recording: the image is read-only
+// (latched at mount), or the OSD's Floppy write is off.  The option is live,
+// but a change waits for half a second with nothing recorded, so that it
+// never cuts into a sector or a run of them.  What was recorded before a
+// change to Off still goes to the SD card: the chain behind the drive looks
+// at the image's own flag only.
+reg         flp_write = 0;
+reg  [23:0] flp_quiet = '1;
+wire        disk_wprot = flp_readonly || !flp_write;
 wire        trk_we, trk_wbit, arc_done, arc_side, arc_whole;
 wire [17:0] trk_cells, arc_start, arc_end;
 wire        enc_hold, enc_idle, dec_bit, ds_eff, flp_dc42;
@@ -574,7 +583,7 @@ wire        ld2_req, ld2_ack, en2_req, en2_ack;
 wire [23:0] ld2_addr, en2_addr;
 wire [15:0] ld2_wdata, en2_rdata;
 wire [15:0] ld2_dbg, en2_dbg, dbg_fdhd2;
-wire        disk2_wprot = flp2_readonly;
+wire        disk2_wprot = flp2_readonly || !flp_write;
 wire        trk2_we, trk2_wbit, arc2_done, arc2_side, arc2_whole;
 wire [17:0] trk2_cells, arc2_start, arc2_end;
 wire        de2_req, de2_ack, wr2_req, wr2_ack;
@@ -590,6 +599,12 @@ wire [23:0] sector2_addr, moof2_addr;
 wire [15:0] sector2_data, moof2_data;
 wire [12:0] moof2_lba;
 wire [11:0] cm2_blk;
+
+always @(posedge clk_sys) begin
+	if (trk_we || (EXT_DRIVE && trk2_we)) flp_quiet <= 0;
+	else if (!(&flp_quiet)) flp_quiet <= flp_quiet + 1'd1;
+	else flp_write <= status[13];
+end
 
 // SE30_NO_FLOPPY (room for a debug build): the internal drive's image
 // chain is left out - no loader, encoder, decoder or SD writer - so the
@@ -644,7 +659,7 @@ assign wr_dbg       = 32'd0;
 se30_flp_loader flp_loader
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[0]), .img_size(img_size), .img_readonly(img_readonly | status[13]),
+	.img_mounted(img_mounted[0]), .img_size(img_size), .img_readonly(img_readonly),
 	.sd_lba(flp_sd_lba), .sd_rd(sd_rd[0]), .sd_ack(sd_ack[0]),
 	.sd_buff_addr(sd_buff_addr[7:0]), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
 	.mem_req(ld_req), .mem_addr(ld_addr), .mem_wdata(ld_wdata), .mem_ack(ld_ack),
@@ -665,7 +680,7 @@ se30_flp_encoder flp_encoder
 	.cyl(disk_cyl), .trk_cyl(trk_cyl), .trk_valid(trk_valid),
 	.trk_addr(trk_addr), .trk_side(trk_side), .trk_bit(trk_bit),
 	.moof_bytes(moof_bytes), .moof_cells(moof_cells),
-	.arc_done(arc_done), .moof_cancel(img_mounted[0] || flp_loading || disk_wprot),
+	.arc_done(arc_done), .moof_cancel(img_mounted[0] || flp_loading || flp_readonly),
 	.moof_wr_req(moof_req), .moof_wr_addr(moof_addr), .moof_wr_data(moof_data), .moof_wr_ack(de_ack),
 	.moof_commit(moof_commit), .moof_lba(moof_lba), .moof_ready(cm_ready),
 	.trk_we(trk_we), .trk_wbit(trk_wbit), .hold(enc_hold), .dec_addr(dec_addr), .dec_bit(dec_bit), .enc_idle(enc_idle),
@@ -677,7 +692,7 @@ se30_flp_encoder flp_encoder
 se30_flp_decoder flp_decoder
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.disk_in(disk_in), .loading(flp_loading), .write_ok(!disk_wprot),
+	.disk_in(disk_in), .loading(flp_loading), .write_ok(!flp_readonly),
 	.img_ds(img_ds), .img_800k(img_800k), .img_tags(img_tags), .img_mfm(img_mfm), .img_hd(img_hd), .ds_eff(ds_eff),
 	.arc_done(arc_done && moof_bytes == 0), .arc_side(arc_side), .arc_start(arc_start), .arc_end(arc_end),
 	.arc_whole(arc_whole), .trk_cells(trk_cells), .cyl(disk_cyl),
@@ -694,7 +709,7 @@ assign de_wdata = moof_req ? moof_data : sector_data;
 se30_flp_sdwriter flp_sdwriter
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[0]), .loading(flp_loading), .write_ok(!disk_wprot),
+	.img_mounted(img_mounted[0]), .loading(flp_loading), .write_ok(!flp_readonly),
 	.dc42(flp_dc42), .img_tags(img_tags), .img_800k(img_800k), .file_blks(flp_blks),
 	.moof(moof_bytes != 0),
 	.cm_done(moof_commit || cm_done), .cm_blk(moof_commit ? moof_lba : {1'b0, cm_blk}), .cm_ready(cm_ready),
@@ -711,7 +726,7 @@ generate if (EXT_DRIVE) begin : ext   // the external drive's chain (the option 
 se30_flp_loader #(.BASE(EXT_FLOPPY_BASE)) flp2_loader
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[1]), .img_size(img_size), .img_readonly(img_readonly | status[13]),
+	.img_mounted(img_mounted[1]), .img_size(img_size), .img_readonly(img_readonly),
 	.sd_lba(flp2_sd_lba), .sd_rd(sd_rd[1]), .sd_ack(sd_ack[1]),
 	.sd_buff_addr(sd_buff_addr[7:0]), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
 	.mem_req(ld2_req), .mem_addr(ld2_addr), .mem_wdata(ld2_wdata), .mem_ack(ld2_ack),
@@ -732,7 +747,7 @@ se30_flp_encoder #(.BASE(EXT_FLOPPY_BASE)) flp2_encoder
 	.cyl(disk2_cyl), .trk_cyl(trk2_cyl), .trk_valid(trk2_valid),
 	.trk_addr(trk2_addr), .trk_side(trk2_side), .trk_bit(trk2_bit),
 	.moof_bytes(moof2_bytes), .moof_cells(moof2_cells),
-	.arc_done(arc2_done), .moof_cancel(img_mounted[1] || flp2_loading || disk2_wprot),
+	.arc_done(arc2_done), .moof_cancel(img_mounted[1] || flp2_loading || flp2_readonly),
 	.moof_wr_req(moof2_req), .moof_wr_addr(moof2_addr), .moof_wr_data(moof2_data), .moof_wr_ack(de2_ack),
 	.moof_commit(moof2_commit), .moof_lba(moof2_lba), .moof_ready(cm2_ready),
 	.trk_we(trk2_we), .trk_wbit(trk2_wbit), .hold(enc2_hold), .dec_addr(dec2_addr), .dec_bit(dec2_bit), .enc_idle(enc2_idle),
@@ -743,7 +758,7 @@ se30_flp_encoder #(.BASE(EXT_FLOPPY_BASE)) flp2_encoder
 se30_flp_decoder #(.BASE(EXT_FLOPPY_BASE)) flp2_decoder
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.disk_in(disk2_in), .loading(flp2_loading), .write_ok(!disk2_wprot),
+	.disk_in(disk2_in), .loading(flp2_loading), .write_ok(!flp2_readonly),
 	.img_ds(img2_ds), .img_800k(img2_800k), .img_tags(img2_tags), .img_mfm(img2_mfm), .img_hd(img2_hd), .ds_eff(ds2_eff),
 	.arc_done(arc2_done && moof2_bytes == 0), .arc_side(arc2_side), .arc_start(arc2_start), .arc_end(arc2_end),
 	.arc_whole(arc2_whole), .trk_cells(trk2_cells), .cyl(disk2_cyl),
@@ -760,7 +775,7 @@ assign de2_wdata = moof2_req ? moof2_data : sector2_data;
 se30_flp_sdwriter #(.BASE(EXT_FLOPPY_BASE)) flp2_sdwriter
 (
 	.clk(clk_sys), .reset_n(flp_reset_n),
-	.img_mounted(img_mounted[1]), .loading(flp2_loading), .write_ok(!disk2_wprot),
+	.img_mounted(img_mounted[1]), .loading(flp2_loading), .write_ok(!flp2_readonly),
 	.dc42(flp2_dc42), .img_tags(img2_tags), .img_800k(img2_800k), .file_blks(flp2_blks),
 	.moof(moof2_bytes != 0),
 	.cm_done(moof2_commit || cm2_done), .cm_blk(moof2_commit ? moof2_lba : {1'b0, cm2_blk}), .cm_ready(cm2_ready),
@@ -911,8 +926,33 @@ end
 // before the ADB mouse takes them (rtl/se30_adb_dev.v, se30_mouse_speed).
 se30_mouse_speed mouse_speed (.clk(clk_sys), .speed(status[7:6]), .ps2_in(ps2_mouse), .ps2_out(ps2_mouse_s));
 
+// The OSD's "Swap Alt/Win keys": Alt gives Option and the Windows keys
+// Command, instead of the Apple keyboard's positions.
+wire   [8:0] key_sc = ps2_key[8:0];
+assign ps2_key_m = {ps2_key[10:9], !status[17] ? key_sc :
+                    key_sc == 9'h011 ? 9'h11F : key_sc == 9'h111 ? 9'h127 :
+                    key_sc == 9'h11F ? 9'h011 : key_sc == 9'h127 ? 9'h111 : key_sc};
+
+// The programmer's interrupt switch (the OSD's "Interrupt (NMI)"): level 7
+// until the CPU acknowledges it, so that one press is one interrupt - the
+// kernel takes level 7 again for as long as it is held.  Dropped after 2 ms
+// if the CPU never answers (halted, say).
+reg         nmi_req = 0, nmi_osd_q = 0;
+reg  [15:0] nmi_to = 0;
+wire        nmi_iack = dbg_fc == 3'd7 && dbg_addr[19:16] == 4'hF && dbg_addr[3:1] == 3'd7;
+always @(posedge clk_sys) begin
+	nmi_osd_q <= status[14];
+	if (!machine_reset_n) nmi_req <= 0;
+	else if (status[14] && !nmi_osd_q) begin
+		nmi_req <= 1;
+		nmi_to  <= '1;
+	end
+	else if (nmi_iack || nmi_to == 0) nmi_req <= 0;
+	else nmi_to <= nmi_to - 1'd1;
+end
+
 se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX),
-	.CPU020(CPU020), .IIX(IIX), .TOBY_SDRAM(TOBY_SDRAM)) machine
+	.CPU020(CPU020), .TOBY_SDRAM(TOBY_SDRAM)) machine
 (
 	.clk(clk_sys), .clk_k(1'b0), .phi1(phi1), .phi2(phi2), .reset_n(machine_reset_n), .ram_size(ram_size), .mmu851(mmu851),
 	.mem_start(mem_start), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
@@ -925,11 +965,11 @@ se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX),
 	.sc_req(sc_req), .sc_urgent(sc_urgent), .sc_addr(sc_addr), .sc_take(sc_take), .sc_valid(sc_valid), .sc_data(sc_data),
 	.vidout(vidout), .rgb(rgb), .dbg_card(dbg_card), .hsync_n(hsync_n), .vsync_n(vsync_n), .hblank(hblank), .vblank(vblank),
 	.dbg_tr_addr(dbg_tr_addr), .dbg_tr_data(dbg_tr_data), .dbg_tr_wptr(dbg_tr_wptr),
-	.nmi_n(1'b1),
+	.nmi_n(!nmi_req),
 	.pace_en(1'b1),
 	.dbg_addr(dbg_addr), .dbg_fc(dbg_fc), .dbg_as_n(dbg_as_n), .dbg_rw_n(dbg_rw_n),
 	.dbg_dsack_n(dbg_dsack_n), .dbg_berr(dbg_berr), .dbg_halted(dbg_halted), .reset_out_n(reset_out_n),
-	.ps2_key(ps2_key), .ps2_mouse(ps2_mouse_s), .timestamp(TIMESTAMP),
+	.ps2_key(ps2_key_m), .ps2_mouse(ps2_mouse_s), .timestamp(TIMESTAMP),
 	.pram_h_we(pram_h_we), .pram_h_addr(pram_h_addr), .pram_h_wdata(pram_h_wdata), .pram_h_raddr(pram_h_raddr),
 	.pram_h_rdata(pram_h_rdata), .pram_wr(pram_wr),
 	.adb_pm_we(adb_pm_we), .adb_pm_waddr(adb_pm_waddr), .adb_pm_wdata(adb_pm_wdata),

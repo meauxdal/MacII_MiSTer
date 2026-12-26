@@ -63,6 +63,8 @@ rm -rf work
 for f in TG68K_Pack.vhd TG68K_ALU.vhd TG68K_PMMU_030.vhd TG68KdotC_Kernel.vhd; do
   "$MODELSIM/vcom.exe" -quiet -93 -work work "$RTL/tg68k/$f" || exit 1
 done
+mapfile -t chip < <(awk '/SYSTEMVERILOG_FILE rtl\/m68881\// {sub(/\r$/, ""); print "../../" $4}' ../../files.qip)
+"$MODELSIM/vlog.exe" -quiet -sv -work work "${chip[@]}" "$RTL/macii_68881.v" || exit 1
 "$MODELSIM/vlog.exe" -quiet +define+SIMULATION -work work +incdir+$RTL/fpu +incdir+$RTL/fpu/ucode \
   "$RTL/fpu/se30_fpu.v" "$RTL/fpu/se30_fpu_apu.v" "$RTL/fpu/se30_fpu_unpack.v" "$RTL/fpu/se30_fpu_cond.v" \
   "$RTL/hmmu.v" "$RTL/tg68k/tg68k.v" "$RTL/tg68k/se30_cache030.v" "$RTL/tg68k/se30_pace030.v" "$RTL/se30_glue.v" "$RTL/se30_via.v" "$RTL/se30_swim.v" se30_fdhd_sim.v "$RTL/se30_video.v" "$RTL/nubus_tfb.v" "$RTL/tfb_scan.v" "$RTL/iicx_nuchip.v" "$RTL/se30_sdram.v" "$RTL/se30_machine.v" "$RTL/se30_simms.v" "$RTL/se30_pic1654.v" "$RTL/se30_adb_xcvr.v" "$RTL/se30_adb_dev.v" "$RTL/se30_rtc.v" "$RTL/se30_asc.v" "$RTL/se30_ncr53c80.v" "$RTL/se30_scsi.v" "$RTL/se30_scc.v" "$RTL/se30_scc_chan.v" scsi_idle.v \

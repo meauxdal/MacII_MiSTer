@@ -428,6 +428,23 @@ architecture logic of TG68KdotC_Kernel is
    
 	signal regin				: std_logic_vector(31 downto 0);
 	type   regfile_t is array(0 to 15) of std_logic_vector(31 downto 0);
+	-- a load's value and byte lanes (31-16, 15-8, 7-0): An takes all of it
+	-- sign-extended, Dn only the operand's bytes
+	function load_ext(size : std_logic_vector(1 downto 0); d : std_logic_vector(31 downto 0)) return std_logic_vector is
+	begin
+		case size is
+			when "00"   => return (31 downto 8 => d(7)) & d(7 downto 0);
+			when "01"   => return (31 downto 16 => d(15)) & d(15 downto 0);
+			when others => return d;
+		end case;
+	end function;
+	function load_lanes(size : std_logic_vector(1 downto 0); an : std_logic) return std_logic_vector is
+	begin
+		if an = '1' or size(1) = '1' then return "111";
+		elsif size(0) = '1' then return "011";
+		else return "001";
+		end if;
+	end function;
 	signal regfile				: regfile_t := (OTHERS => (OTHERS => '0')); -- mikej stops sim X issues;
 	-- MMU RESTART (MMU_RESTART_DESIGN.md phase 1): MC68060-style instruction
 	-- restart for PMMU DATA faults that are not Format-$A/LASTWRITE-eligible
@@ -850,6 +867,9 @@ architecture logic of TG68KdotC_Kernel is
 	signal hold_valid			: std_logic;
 	signal hold_addr			: std_logic_vector(31 downto 2);
 	signal hold_data			: std_logic_vector(31 downto 0);
+	signal tc_prefetch_hit		: std_logic;
+	signal tc_enable_write		: std_logic;
+	signal jmp_an_fallthrough	: std_logic;
 	signal addr_xlat			: std_logic_vector(31 downto 0);
 	signal oddout				: std_logic;
 	signal set_oddout			: std_logic;
@@ -882,6 +902,7 @@ architecture logic of TG68KdotC_Kernel is
 		-- PMMU register signals (now declared as output ports)
 	signal pmmu_reg_rdat    : std_logic_vector(31 downto 0);
 	signal pmmu_src_data    : std_logic_vector(31 downto 0);
+	signal pmove_read_addr  : std_logic_vector(3 downto 0);
 	signal pmmu_dn_data     : std_logic_vector(31 downto 0);  -- Direct register file read for PMOVE CPU-register mode (Dn/An)
 	-- BUG #70 SIMPLIFICATION (per BUILD_238): Simple 2-signal mechanism
 	-- BUILD_238 showed complex queue (for DESTINATION) was broken, simple mechanism (for SOURCE) worked
@@ -922,9 +943,16 @@ architecture logic of TG68KdotC_Kernel is
 	-- cp_ea (an absolute address on the chain, as the CIRs') and the
 	-- operand CIR.
 	signal cp_mem_next  : std_logic;                      -- decode: the beat scheduled now is memory at cp_ea
-	signal cp_reg_we    : std_logic;                      -- write cp_reg_d to register cp_reg_n at this edge
+	signal cp_reg_be    : std_logic_vector(2 downto 0);   -- write these lanes of cp_reg_d to cp_reg_n at this edge
+	signal rd_size      : std_logic_vector(1 downto 0);   -- data_read's size as a register load ...
+	signal rd_ext       : std_logic_vector(31 downto 0);  -- ... and its value, sign-extended to a long
+	signal rf2_be       : std_logic_vector(2 downto 0);   -- the register file's second write port: lanes 31-16, 15-8, 7-0
+	signal rf2_n        : std_logic_vector(3 downto 0);
+	signal rf2_d        : std_logic_vector(31 downto 0);
 	signal cp_reg_n     : std_logic_vector(3 downto 0);
 	signal cp_reg_d     : std_logic_vector(31 downto 0);
+	signal cp_read_addr : std_logic_vector(3 downto 0);
+	signal cp_read_data : std_logic_vector(31 downto 0);
 	signal cp_ea        : std_logic_vector(31 downto 0) := (others => '0');  -- the operand's address, advancing
 	signal cp_len       : std_logic_vector(7 downto 0) := (others => '0');   -- bytes still to move (this register's, in FMOVEM)
 	signal cp_part      : std_logic_vector(2 downto 0);   -- the next part: 4, 2 or 1 bytes
@@ -1517,9 +1545,9 @@ BEGIN
   -- PMOVE CPU-register source selects the live register file using the latched selector.
   -- During pmove_decode, use pmmu_opcode DIRECTLY because pmove_dn_regnum/areg are registered
   -- and only update at the end of the cycle.
-  pmmu_dn_data <= regfile(conv_integer('0' & pmmu_opcode(2 downto 0))) when (micro_state = pmove_decode AND pmmu_opcode(5 downto 3) = "000") else
-                  regfile(conv_integer('1' & pmmu_opcode(2 downto 0))) when (micro_state = pmove_decode AND pmmu_opcode(5 downto 3) = "001") else
-                  regfile(conv_integer(pmove_dn_areg & pmove_dn_regnum));
+  pmove_read_addr <= pmmu_opcode(3 downto 0) when micro_state = pmove_decode AND pmmu_opcode(5 downto 4) = "00" else
+                     pmove_dn_areg & pmove_dn_regnum;
+  pmmu_dn_data <= cp_read_data;   -- the shared read port (cp_read_addr)
 
   -- Source data for PMMU register writes: from Dn normally, or from memory read in pmove_mem_to_mmu_hi
   -- PMOVE <ea>,<MMU reg>: use data_read (combinational) so the freshly returned bus data is written immediately
@@ -1527,6 +1555,15 @@ BEGIN
   pmmu_src_data   <= data_read when (micro_state = pmove_mem_to_mmu_hi or micro_state = pmove_mem_to_mmu_lo) else
                      pmove_disp_latched when micro_state = pmmu_ld_nn else   -- the 68851's PMOVE #imm,TC
                      pmmu_dn_data;
+
+  tc_enable_write <= '1' when pmmu_reg_we_d = '1' and pmmu_reg_sel_int = "10000" and
+                              pmmu_tc_en = '0' and pmmu_src_data(31) = '1' else '0';
+  -- JMP (An) has no extension word. The decode cycle redirects the stream,
+  -- so its sequential fetch must neither start a table walk nor reach the bus.
+  -- Use registered decode state to keep the bus gates independent of its ack.
+  jmp_an_fallthrough <= '1' when pmmu_tc_en = '1' and state = "00" and
+                                 micro_state = idle and decodeOPC = '1' and
+                                 opcode(15 downto 3) = "0100111011010" else '0';
 
   -- Drive PMMU request metadata
   -- Suppress pmmu_req for odd instruction fetches, because vector 3 must win
@@ -1542,6 +1579,8 @@ BEGIN
   -- state="00" cycles cannot starve the stacking sequence.
   pmmu_req      <= '1' when (state /= "01" and pmmu_tc_en = '1'
                              and restart_squash = '0'
+                             and not (state = "00" and tc_prefetch_hit = '1')
+                             and jmp_an_fallthrough = '0'
                              and not (state = "00" and soft_pc_dead = '1')
                              and not (state = "00" and TG68_PC(0) = '1')
                              and not (state = "00" and berr_stack_fetch_squash = '1')
@@ -2014,17 +2053,33 @@ ALU: TG68K_ALU
 	                                     (interrupt = '1' AND (trap_berr = '1' OR trap_mmu_berr = '1'))
 	                           ELSE '0';
 	busstate_raw <= "01" WHEN (state="00" AND TG68_PC(0)='1') OR pmmu_busy='1' OR restart_squash='1' OR
+	                          jmp_an_fallthrough='1' OR
 	                          (state="00" AND soft_pc_dead='1')
 	                      OR (state="00" AND berr_stack_fetch_squash='1') ELSE state;
 	busstate <= "01" WHEN fetch_hit='1' ELSE busstate_raw;	-- a held word needs no bus cycle
 	clkena_core <= clkena_in AND fetch_ok;
 
 	g_fetch16: IF DATA_WIDTH /= 32 GENERATE
+		tc_prefetch_hit <= '0';
 		fetch_hit <= '0'; fetch_bus <= '0'; fetch_ok <= '1';
 		fetch_word <= (OTHERS => '0'); fetch_a10 <= "00";
 	END GENERATE;
 	g_fetch32: IF DATA_WIDTH = 32 GENERATE
-		fetch_hit <= '1' WHEN busstate_raw = "00" AND hold_valid = '1' AND hold_addr = addr(31 downto 2) ELSE '0';
+		signal hold_match : std_logic;
+		signal hold_across_tc : std_logic;
+	BEGIN
+		hold_match <= '1' WHEN hold_valid = '1' AND hold_addr = addr(31 downto 2) ELSE '0';
+		-- The PMMU request must see this match before it can assert busy. A
+		-- fetch's address is TG68_PC, so compare that register: addr's adder and
+		-- a second compare would otherwise lead into the translation path.
+		tc_prefetch_hit <= '1' WHEN hold_across_tc = '1' AND hold_valid = '1' AND
+		                            hold_addr = TG68_PC(31 downto 2) ELSE '0';
+		-- synthesis translate_off
+		ASSERT NOT (rising_edge(clk) AND Reset = '0' AND state = "00" AND hold_across_tc = '1' AND
+		            addr(31 downto 2) /= TG68_PC(31 downto 2))
+			REPORT "TC_PREFETCH: fetch address is not TG68_PC" SEVERITY failure;
+		-- synthesis translate_on
+		fetch_hit <= '1' WHEN busstate_raw = "00" AND hold_match = '1' ELSE '0';
 		fetch_bus <= '1' WHEN busstate_raw = "00" AND fetch_hit = '0' ELSE '0';
 		fetch_a10 <= "00" WHEN fetch_done = 0 ELSE "01" WHEN fetch_done = 1 ELSE "10" WHEN fetch_done = 2 ELSE "11";
 		-- the port's room and first lane at the long's next byte (as port_room)
@@ -2070,7 +2125,12 @@ ALU: TG68K_ALU
 				IF Reset = '1' THEN
 					hold_valid <= '0'; fetch_done <= 0; fetch_buf <= (OTHERS => '0');
 					hold_addr <= (OTHERS => '0'); hold_data <= (OTHERS => '0');
+					hold_across_tc <= '0';
 				ELSIF clkena_in = '1' THEN
+					IF hold_across_tc = '1' AND clkena_lw = '1' THEN
+						hold_across_tc <= '0';
+						hold_valid <= '0';
+					END IF;
 					IF fetch_bus = '1' AND beat_valid = '1' THEN
 						IF fetch_done + fetch_n >= 4 THEN
 							fetch_done <= 0;
@@ -2085,6 +2145,16 @@ ALU: TG68K_ALU
 					-- register is not snooped either; this is the cheap safe side)
 					IF state = "11" AND addr(31 downto 2) = hold_addr THEN
 						hold_valid <= '0';
+					END IF;
+					-- Keep only the next instruction word already loaded in the
+					-- untranslated stream. Do not reuse its longword after it
+					-- has been consumed under the new translation context.
+					IF tc_enable_write = '1' THEN
+						IF hold_valid = '1' AND hold_addr = TG68_PC(31 downto 2) THEN
+							hold_across_tc <= '1';
+						ELSE
+							hold_valid <= '0';
+						END IF;
 					END IF;
 				END IF;
 			END IF;
@@ -3205,65 +3275,17 @@ PROCESS (clk, regfile, RDindex_A, RDindex_B, exec, rte_mmu_fix_commit, rte_mmu_f
 					IF Wwrena='1' THEN
 						v_regfile(RDindex_A) := regin;
 					END IF;
-					-- the coprocessor interface (7d B2): An's update, a register
-					-- destination
-					IF cp_reg_we = '1' THEN
-						v_regfile(conv_integer(cp_reg_n)) := cp_reg_d;
+					-- the second port: the coprocessor interface, MOVES's load
+					-- or RTE's completed read (rf2_*, below)
+					IF rf2_be(0) = '1' THEN
+						v_regfile(conv_integer(rf2_n))(7 downto 0) := rf2_d(7 downto 0);
 					END IF;
-				-- BUG #323 FIX: Direct MOVES mem->CPU register write.
-				-- Writes data_read directly to the destination register during the
-				-- bus read cycle (state="10"), bypassing the exec pipeline entirely.
-				-- This avoids the deferred writeback at state="00" which conflicted
-				-- with the next instruction's decode (set signals overriding MOVEA etc).
-				-- data_read is the 32-bit assembled bus value (handles long/word/byte).
-				-- For longword, clkena_lw='1' only on the second word, so data_read
-				-- contains the full 32-bit value at that point.
-				-- BUG #327 FIX: Sign-extend byte/word writes to address registers.
-				-- MC68030 spec: MOVES to An with byte/word size must sign-extend
-				-- to 32 bits, same as MOVEA.W/MOVEA.B behavior.
-				-- moves_reg(3)='1' means address register (A0-A7).
-				IF moves_writeback_pending = '1' AND state = "10" THEN
-					CASE exe_datatype IS
-						WHEN "00" =>  -- Byte
-							IF moves_reg(3) = '1' THEN  -- An: sign-extend byte to 32 bits
-								v_regfile(conv_integer(moves_reg)) := (31 downto 8 => data_read(7)) & data_read(7 downto 0);
-							ELSE  -- Dn: write only bits 7:0
-								v_regfile(conv_integer(moves_reg))(7 downto 0) := data_read(7 downto 0);
-							END IF;
-						WHEN "01" =>  -- Word
-							IF moves_reg(3) = '1' THEN  -- An: sign-extend word to 32 bits
-								v_regfile(conv_integer(moves_reg)) := (31 downto 16 => data_read(15)) & data_read(15 downto 0);
-							ELSE  -- Dn: write only bits 15:0
-								v_regfile(conv_integer(moves_reg))(15 downto 0) := data_read(15 downto 0);
-							END IF;
-						WHEN OTHERS =>  -- Long: write full 32 bits
-							v_regfile(conv_integer(moves_reg)) := data_read;
-					END CASE;
-				END IF;
-				-- BUG #448 FIX: TST has no register destination - its commit is the
-				-- CCR update (rte_mmu_fix_ccr_update) plus the PC skip only. Without
-				-- this guard TST's opcode bits decode as MOVE fields here: TST.B/L
-				-- clobbered D5, TST.W matched the MOVEA arm and clobbered A5.
-				IF rte_mmu_fix_commit = '1' AND rte_mmu_fix_is_tst = '0' THEN
-					IF rte_mmu_fix_opcode(8 downto 6) = "001" THEN
-						-- MOVEA to An: always 32-bit write, sign-extend for word
-						IF rte_mmu_fix_size = "01" THEN  -- MOVEA.W: sign-extend 16->32
-							v_regfile(conv_integer('1' & rte_mmu_fix_dest)) := (31 downto 16 => rte_mmu_fix_input_buffer(15)) & rte_mmu_fix_input_buffer(15 downto 0);
-						ELSE  -- MOVEA.L
-							v_regfile(conv_integer('1' & rte_mmu_fix_dest)) := rte_mmu_fix_input_buffer;
-						END IF;
-					ELSE
-						-- MOVE to Dn: size-dependent partial write
-						CASE rte_mmu_fix_size IS
-							WHEN "00" =>  -- Byte
-								v_regfile(conv_integer('0' & rte_mmu_fix_dest))(7 downto 0) := rte_mmu_fix_input_buffer(7 downto 0);
-							WHEN "01" =>  -- Word
-								v_regfile(conv_integer('0' & rte_mmu_fix_dest))(15 downto 0) := rte_mmu_fix_input_buffer(15 downto 0);
-							WHEN OTHERS =>  -- Long
-								v_regfile(conv_integer('0' & rte_mmu_fix_dest)) := rte_mmu_fix_input_buffer;
-						END CASE;
+					IF rf2_be(1) = '1' THEN
+						v_regfile(conv_integer(rf2_n))(15 downto 8) := rf2_d(15 downto 8);
 					END IF;
-				END IF;
+					IF rf2_be(2) = '1' THEN
+						v_regfile(conv_integer(rf2_n))(31 downto 16) := rf2_d(31 downto 16);
+					END IF;
 				-- MC68030: M-bit swap for MOVE to SR / ANDI to SR / ORI to SR / EORI to SR.
 				-- exec(to_SR) fires exactly once per instruction; SRin is the new SR value.
 				-- When M bit changes while staying in supervisor mode, swap A7 between
@@ -3359,6 +3381,60 @@ PROCESS (clk, regfile, RDindex_A, RDindex_B, exec, rte_mmu_fix_commit, rte_mmu_f
 			END IF;
 		END IF;
 	END PROCESS;
+
+-----------------------------------------------------------------------------
+-- The register file's second write port
+-----------------------------------------------------------------------------
+	-- Three writers bypass the exec pipeline.  They share one port, so each
+	-- register bit chooses between two values and not four: a coprocessor
+	-- state writes for its own instruction, MOVES's load ends before the next
+	-- one decodes, and RTE's commit happens in rte5.
+	PROCESS (cp_reg_be, cp_reg_n, cp_reg_d, rd_ext, moves_writeback_pending, state, exe_datatype, moves_reg,
+	         rte_mmu_fix_commit, rte_mmu_fix_is_tst, rte_mmu_fix_opcode, rte_mmu_fix_dest, rte_mmu_fix_size, rte_mmu_fix_input_buffer)
+		VARIABLE an : std_logic;
+	BEGIN
+		rf2_be <= cp_reg_be;
+		rf2_n  <= cp_reg_n;
+		rf2_d  <= cp_reg_d;
+		an := '0';
+		IF moves_writeback_pending = '1' AND state = "10" THEN
+			-- BUG #323 FIX: MOVES writes data_read during the bus read itself
+			-- (state="10"): a deferred writeback at state="00" conflicted with
+			-- the next instruction's decode.  clkena_lw='1' only on the last
+			-- beat, so data_read is whole.
+			-- BUG #327 FIX: a byte or word to An is sign-extended.
+			rf2_be <= load_lanes(exe_datatype, moves_reg(3));
+			rf2_n  <= moves_reg;
+			rf2_d  <= rd_ext;
+		ELSIF rte_mmu_fix_commit = '1' THEN
+			-- BUG #448 FIX: TST has no register destination - its commit is
+			-- the CCR update (rte_mmu_fix_ccr_update) plus the PC skip only.
+			-- MOVEA (mode 001) writes An, MOVE the size's bytes of Dn.
+			IF rte_mmu_fix_opcode(8 downto 6) = "001" THEN
+				an := '1';
+			END IF;
+			IF rte_mmu_fix_is_tst = '0' THEN
+				rf2_be <= load_lanes(rte_mmu_fix_size, an);
+			ELSE
+				rf2_be <= "000";
+			END IF;
+			rf2_n  <= an & rte_mmu_fix_dest;
+			rf2_d  <= load_ext(rte_mmu_fix_size, rte_mmu_fix_input_buffer);
+		END IF;
+	END PROCESS;
+	-- synthesis translate_off
+	PROCESS (clk)
+	BEGIN
+		IF rising_edge(clk) AND clkena_lw = '1' AND nReset = '1' THEN
+			ASSERT cp_reg_be = "000" OR NOT ((moves_writeback_pending = '1' AND state = "10") OR rte_mmu_fix_commit = '1')
+				REPORT "register file: two writers on the second port" SEVERITY failure;
+			ASSERT NOT (moves_writeback_pending = '1' AND state = "10" AND rte_mmu_fix_commit = '1')
+				REPORT "register file: MOVES and RTE on the second port" SEVERITY failure;
+			ASSERT NOT (Wwrena = '1' AND cp_reg_be /= "000" AND cp_reg_be /= "111" AND conv_integer(cp_reg_n) = RDindex_A)
+				REPORT "register file: a late write under a partial coprocessor write" SEVERITY failure;
+		END IF;
+	END PROCESS;
+	-- synthesis translate_on
 
 -----------------------------------------------------------------------------
 -- Write Reg
@@ -4012,6 +4088,18 @@ PROCESS (clk)
 -- the coprocessor interface's operand helpers (7d B2)
 -----------------------------------------------------------------------------
 	cp_an    <= regfile(conv_integer('1' & fline_opcode_latch(2 downto 0)));
+	-- One register read serves every state that takes a whole register outside
+	-- the ALU's two ports: single-register transfers, direct operands, cpDBcc's
+	-- counter, the index of a coprocessor EA (cp_xn) and, in every other state,
+	-- PMOVE's source.  No two of them share a state.  Each read is 512 wires
+	-- into a 16:1 mux, and the router runs out of wires here first.
+	WITH micro_state SELECT cp_read_addr <=
+		cp_prim(3 downto 0)            WHEN cp_dsp,
+		fline_opcode_latch(3 downto 0) WHEN cp_eat,
+		'0' & fline_opcode_latch(2 downto 0) WHEN cp_db,
+		cp_w(15 downto 12)             WHEN cp_ea1 | cp_fmi,
+		pmove_read_addr                WHEN OTHERS;
+	cp_read_data <= regfile(conv_integer(cp_read_addr));
 	cp_part  <= "100" WHEN cp_len(7 downto 2) /= "000000" ELSE cp_len(2 downto 0);
 	cp_psize <= "10" WHEN cp_len(7 downto 2) /= "000000" ELSE
 	            "01" WHEN cp_len(1) = '1' ELSE "00";
@@ -4086,11 +4174,12 @@ PROCESS (clk)
 	cp_fbase <= (OTHERS => '0') WHEN cp_w(7) = '1' ELSE
 	            cp_an WHEN fline_opcode_latch(5 downto 3) = "110" ELSE
 	            cp_pcbase;
-	-- a brief extension word's index: Xn.W sign-extended or Xn.L, scaled
-	PROCESS (cp_w, regfile)
+	-- a brief extension word's index: Xn.W sign-extended or Xn.L, scaled;
+	-- valid in cp_ea1 and cp_fmi, where cp_read_addr picks Xn
+	PROCESS (cp_w, cp_read_data)
 		VARIABLE x : std_logic_vector(31 downto 0);
 	BEGIN
-		x := regfile(conv_integer(cp_w(15 downto 12)));
+		x := cp_read_data;
 		IF cp_w(11) = '0' THEN
 			x(31 downto 16) := (OTHERS => x(15));
 		END IF;
@@ -4148,64 +4237,51 @@ PROCESS (clk)
 		IF pv THEN cp_pv <= '1'; ELSE cp_pv <= '0'; END IF;
 	END PROCESS;
 
+	-- data_read as a register load, for MOVES and for cp_rdreg
+	rd_size <= exe_datatype WHEN micro_state /= cp_rdreg ELSE
+	           "00" WHEN cp_prim(7 downto 0) = x"01" ELSE
+	           "01" WHEN cp_prim(7 downto 0) = x"02" ELSE "10";
+	rd_ext  <= load_ext(rd_size, data_read);
+
 	-- the coprocessor's register writes, at the edge that ends the state
-	PROCESS (micro_state, fline_opcode_latch, cp_ea, cp_anew, cp_mmbase, cp_mm, cp_mmcnt, cp_prim, data_read, regfile, cp_bf_now)
+	PROCESS (micro_state, fline_opcode_latch, cp_ea, cp_anew, cp_mmbase, cp_mm, cp_mmcnt, cp_prim, rd_size, rd_ext, cp_read_data, cp_bf_now)
 		VARIABLE n : std_logic_vector(3 downto 0);
 	BEGIN
 		n := fline_opcode_latch(3 downto 0);
-		cp_reg_we <= '0';
+		cp_reg_be <= "000";
 		cp_reg_n  <= '1' & fline_opcode_latch(2 downto 0);
 		cp_reg_d  <= cp_ea;
 		IF micro_state = cp_prea THEN
-			cp_reg_we <= '1';                              -- -(An): the decremented address
+			cp_reg_be <= "111";                            -- -(An): the decremented address
 		ELSIF micro_state = cp_fin AND NOT (cp_mm = '1' AND cp_mmcnt /= "0000") THEN
 			IF fline_opcode_latch(5 downto 3) = "011" THEN
-				cp_reg_we <= '1';                          -- (An)+: past the operand(s)
+				cp_reg_be <= "111";                        -- (An)+: past the operand(s)
 				IF cp_mm = '0' THEN
 					cp_reg_d <= cp_anew;
 				END IF;
 			ELSIF fline_opcode_latch(5 downto 3) = "100" AND cp_mm = '1' THEN
-				cp_reg_we <= '1';                          -- FMOVEM -(An): below the last register
+				cp_reg_be <= "111";                        -- FMOVEM -(An): below the last register
 				cp_reg_d <= cp_mmbase;
 			END IF;
 		ELSIF micro_state = cp_sccd THEN
 			-- cpScc to Dn: the low byte, all ones or zero (B3)
-			cp_reg_we <= '1';
+			cp_reg_be <= "001";
 			cp_reg_n <= '0' & n(2 downto 0);
-			cp_reg_d <= regfile(conv_integer('0' & n(2 downto 0)));
 			cp_reg_d(7 downto 0) <= (others => cp_prim(0));
 		ELSIF micro_state = cp_db THEN
 			-- cpDBcc, false: the counter's low word less one (B3)
-			cp_reg_we <= '1';
+			cp_reg_be <= "011";
 			cp_reg_n <= '0' & n(2 downto 0);
-			cp_reg_d <= regfile(conv_integer('0' & n(2 downto 0)));
-			cp_reg_d(15 downto 0) <= regfile(conv_integer('0' & n(2 downto 0)))(15 downto 0) - 1;
+			cp_reg_d(15 downto 0) <= cp_read_data(15 downto 0) - 1;
 		ELSIF micro_state = cp_rdreg THEN
 			-- a register destination (5.7): Dn takes the low byte or word, An
 			-- a sign-extended one
-			cp_reg_we <= '1';
+			cp_reg_be <= load_lanes(rd_size, n(3));
 			cp_reg_n <= n;
-			IF n(3) = '1' THEN
-				IF cp_prim(7 downto 0) = x"01" THEN
-					cp_reg_d <= (31 downto 8 => data_read(7)) & data_read(7 downto 0);
-				ELSIF cp_prim(7 downto 0) = x"02" THEN
-					cp_reg_d <= (31 downto 16 => data_read(15)) & data_read(15 downto 0);
-				ELSE
-					cp_reg_d <= data_read;
-				END IF;
-			ELSE
-				cp_reg_d <= regfile(conv_integer(n));
-				IF cp_prim(7 downto 0) = x"01" THEN
-					cp_reg_d(7 downto 0) <= data_read(7 downto 0);
-				ELSIF cp_prim(7 downto 0) = x"02" THEN
-					cp_reg_d(15 downto 0) <= data_read(15 downto 0);
-				ELSE
-					cp_reg_d <= data_read;
-				END IF;
-			END IF;
+			cp_reg_d <= rd_ext;
 		END IF;
 		IF cp_bf_now = '1' THEN
-			cp_reg_we <= '0';          -- (B5c: a faulted beat writes no register)
+			cp_reg_be <= "000";        -- (B5c: a faulted beat writes no register)
 		END IF;
 	END PROCESS;
 
@@ -7172,7 +7248,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 			 moves_writeback_pending, moves_active, pmmu_opcode, pmmu_brief, rte_format_word, rte_format_b_version_error,
 			 rte_fmt_a_replay_needed, rte_fmt_a_replay_size, mmu_restart_active,
 			 cp_prim, cp_pcdone, opcode_pc, fline_opcode_latch, fline_context_valid, clkena_lw,
-			 cp_ea_ok, cp_pv, cp_len, cp_part, cp_psize, cp_psize0, cp_data, cp_half, cp_mm, cp_mmcnt, regfile,
+			 cp_ea_ok, cp_pv, cp_len, cp_part, cp_psize, cp_psize0, cp_data, cp_half, cp_mm, cp_mmcnt, cp_read_data,
 			 cp_ss, cp_frcp, cp_badlen, cp_scc, cp_w, cp_irq_take, cp_f9, cp_nocp, cp_twait,
 			 cp_bf_now, cp_bk_st, cp_bk_ss, cp_bk_dt, cp_bk_cir, cp_bk_mem, cp_bk_off, cp_bk_wd, cp_rb, trap_mmu_berr,
 			 m851)
@@ -11054,7 +11130,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
                         -- conditional's only with CA = 1, 3.3)
                         cp_cir_next <= '1';
                         cp_cir_off <= "10000";
-                        cp_wdata <= regfile(conv_integer(cp_prim(3 downto 0)));
+                        cp_wdata <= cp_read_data;
                         datatype <= "10";
                         set_datatype <= "10";
                         setstate <= "11";
@@ -11146,7 +11222,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
                         -- read's end
                         cp_cir_next <= '1';
                         cp_cir_off <= "10000";
-                        cp_wdata <= regfile(conv_integer(fline_opcode_latch(3 downto 0)));
+                        cp_wdata <= cp_read_data;
                         datatype <= cp_psize0;
                         set_datatype <= cp_psize0;
                         IF cp_prim(13) = '0' THEN
@@ -11671,7 +11747,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
                     -- cpDBcc, false: Dn.W - 1 (at this edge); on to the
                     -- displacement's target unless it was 0 (now -1)
                     setstate <= "01";
-                    IF regfile(conv_integer('0' & fline_opcode_latch(2 downto 0)))(15 downto 0) = x"0000" THEN
+                    IF cp_read_data(15 downto 0) = x"0000" THEN
                         next_micro_state_c <= cp_done;
                     ELSE
                         next_micro_state_c <= cp_bcc;

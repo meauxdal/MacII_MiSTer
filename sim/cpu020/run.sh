@@ -2,12 +2,13 @@
 # The kernel's CPU020 option under GHDL (WSL or Linux): gen.py's program on
 # both CPU020 settings, each checked against what that CPU must do, and
 # gen851.py's on CPU020 with the 68851 fitted (PMMU851).
+# gen_tcjmp.py's programs turn translation on under a running stream.
 # Exit status 0 when all pass.
 set -u
 cd "$(dirname "$0")"
 RTL=../../rtl/tg68k
 OPT="--std=08 -frelaxed -fsynopsys --workdir=work"
-python3 gen.py && python3 gen_cmpbcc.py && python3 gen851.py || exit 1
+python3 gen.py && python3 gen_cmpbcc.py && python3 gen851.py && python3 gen_tcjmp.py || exit 1
 rm -rf work; mkdir work
 for f in TG68K_Pack TG68K_ALU TG68K_PMMU_030 TG68KdotC_Kernel; do
   ghdl -a $OPT "$RTL/$f.vhd" 2>/dev/null || { echo "analysis failed: $f"; exit 1; }
@@ -52,4 +53,26 @@ for c in 0 1; do for ws in 0 1 3; do for p in 0 1; do
   if [ "$got" = "$want" ]; then echo "PASS cmpbcc CPU020=$c WS=$ws P16=$p"
   else echo "FAIL cmpbcc CPU020=$c WS=$ws P16=$p: got $got"; fail=1; fi
 done; done; done
+# Turning translation on (gen_tcjmp.py): the instruction after the PMOVE to
+# TC runs from the word already fetched. In jmp the old stream is unmapped,
+# so nothing may walk root entry 0; in seq every ADDQ must run just once.
+# The immediate form is the 68851's alone.
+# KNOWN marks a jmp the kernel still loses, without failing the run: the
+# JMP starting the longword after the PMOVE (m0, i0), which is not fetched
+# yet when TC is written, and the 68851's immediate form (i1), where the
+# fetch after the JMP is already due. No Mac II ROM does either; the LC II
+# ROM's PMOVE (A3),TC then JMP (A5) at $416B2 is m1.
+# They end within a few hundred clocks; LIMIT keeps a failure short.
+tc() {   # tc <jmp|seq> <form> <CPU020> <WS>
+  got=$(ghdl --elab-run $OPT tb -gC020=$3 -gM851=$3 -gPROG=tc$1_$2.hex -gWS=$4 -gLIMIT=5000 --ieee-asserts=disable 2>/dev/null | grep -E '^(marker|m0|walk0)=' | tr '\n' ' ')
+  if [ $1 = jmp ]; then want="marker=600D600D m0=00000000 walk0=0 "; else want="marker=600D600D m0=0000000F walk0=[1-9]* "; fi
+  if [[ "$got" == $want ]]; then echo "PASS tc$1 $2 CPU020=$3 WS=$4"
+  elif [ $1 = jmp ] && [ $2 != m1 ]; then echo "KNOWN tc$1 $2 CPU020=$3 WS=$4: got $got"
+  else echo "FAIL tc$1 $2 CPU020=$3 WS=$4: got $got"; return 1; fi
+}
+export -f tc; export OPT
+for t in jmp seq; do for f in m0 m1 i0 i1; do for c in 0 1; do for ws in 0 1 3; do
+  [ $c = 0 ] && [ ${f%?} = i ] && continue
+  echo $t $f $c $ws
+done; done; done; done | xargs -P 4 -L 1 bash -c 'tc "$@"' tc || fail=1
 exit $fail

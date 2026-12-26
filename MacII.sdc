@@ -1,6 +1,27 @@
 derive_pll_clocks
 derive_clock_uncertainty
 
+# Give the fitter extra setup margin on the HDMI scaler's counter comparisons.
+# Keep sign-off at the real PLL period, including hold checks.
+if {$::quartus(nameofexecutable) eq "quartus_fit" && [get_current_revision] eq "MacII"} {
+  set hdmi_out_clk [get_clocks -nowarn {pll_hdmi|pll_hdmi_inst|altera_pll_i|cyclonev_pll|counter[0].output_counter|divclk}]
+  if {[get_collection_size $hdmi_out_clk] == 1} {
+    set wrap_src [get_registers {ascal:ascal|o_vcpt_pre3[*]}]
+    set wrap_dst [get_registers {ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_sync ascal:ascal|o_bibu}]
+    set wrap_target [expr {[get_clock_info -period $hdmi_out_clk] - 0.300}]
+    set_max_delay -from $wrap_src -to $wrap_dst $wrap_target
+    post_message "HDMI scaler vertical wrap fitter target $wrap_target ns"
+
+    # The horizontal end-of-line comparison wraps the horizontal counter and
+    # enables all four stages of the vertical counter pipeline. Keep this
+    # path group separate.
+    set line_src [get_registers {ascal:ascal|o_hcpt[*]}]
+    set line_dst [get_registers {ascal:ascal|o_hcpt[*] ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_vcpt_pre2[*] ascal:ascal|o_vcpt_pre[*] ascal:ascal|o_vcpt[*]}]
+    set_max_delay -from $line_src -to $line_dst $wrap_target
+    post_message "HDMI scaler horizontal wrap fitter target $wrap_target ns"
+  }
+}
+
 # core specific constraints (SE30_PLAN.md 3.2)
 #
 # clk_sys (31.3344 MHz, 2 x C16M), clk_mem (94.0032 MHz, 3 x clk_sys) and
@@ -144,16 +165,19 @@ set_output_delay -clock sdram_clk -min -0.8 $SDRAM_OUT
 # datapath needs them: operand RAM -> 67-bit barrel shifter -> ALU ->
 # normalise -> the result's count and flags is about 41 ns at the slow
 # corner (the first synthesis, 8.9.5).  Not in the set: what the p0 edge
-# between writes - the µROM and entry reads, their address register ua,
-# and the abort latch - so the next-address path (p1 flags to the p0 µROM
+# between writes - the ÂµROM and entry reads, their address register ua,
+# and the abort latch - so the next-address path (p1 flags to the p0 ÂµROM
 # read) stays a one-clk path, as do the BIU's paths into and out of the APU.
 # The standalone compile found no combinational loop in the APU (Quartus
 # 332125), the condition MacLC's kernel credit lacked.
 set fpu_apu  [get_keepers {*|se30_fpu_apu:apu|*}]
-set fpu_p0   [get_keepers {*|se30_fpu_apu:apu|altsyncram:urom_rtl_0|* *|se30_fpu_apu:apu|altsyncram:entry_rtl_0|* *|se30_fpu_apu:apu|ua[*] *|se30_fpu_apu:apu|abort_l}]
-set fpu_apu1 [remove_from_collection $fpu_apu $fpu_p0]
-set_multicycle_path -setup -end 2 -from $fpu_apu1 -to $fpu_apu1
-set_multicycle_path -hold  -end 1 -from $fpu_apu1 -to $fpu_apu1
+# The Mac II uses a different APU. Leave all its paths single-cycle.
+if {[get_collection_size $fpu_apu] > 0} {
+    set fpu_p0   [get_keepers {*|se30_fpu_apu:apu|altsyncram:urom_rtl_0|* *|se30_fpu_apu:apu|altsyncram:entry_rtl_0|* *|se30_fpu_apu:apu|ua[*] *|se30_fpu_apu:apu|abort_l}]
+    set fpu_apu1 [remove_from_collection $fpu_apu $fpu_p0]
+    set_multicycle_path -setup -end 2 -from $fpu_apu1 -to $fpu_apu1
+    set_multicycle_path -hold  -end 1 -from $fpu_apu1 -to $fpu_apu1
+}
 
 # The IIcx build's card (SE30_PLAN.md 14.3 item 4, KNOWN ISSUES 24): its dot
 # clock is the main PLL's sixth output, 30.2153 MHz = the 846.0288 MHz VCO

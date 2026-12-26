@@ -2,3 +2,5 @@ work/
 program.hex
 cmpbcc.hex
 m851.hex
+tcjmp_*.hex
+tcseq_*.hex
