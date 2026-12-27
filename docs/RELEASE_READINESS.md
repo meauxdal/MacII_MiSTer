@@ -24,7 +24,7 @@ Run on 2026-12-25 on the source of A16. All pass.
 
 ## Tests on hardware
 
-None are recorded for A15 or A16. All of these are for A16.
+Elle, 2026-12-27: "mac ii is all good, automated testing on hardware passed". Which of the items below that run covered was not listed, so the boxes are left as they were. All of these are for A16.
 
 - [ ] **Mac OS, MMU on AMU:** cold boot to the Finder under System 7.5.5. Try 1, 4 and 256 colours, and play an alert sound twice.
 - [ ] **PRAM:** pick `releases/MacII.nvr` while the Mac runs. The Mac keeps running and **Changes pending** shows. **Apply and reset** loads it. Change the start-up disk or colours, reload the core, and check that the change stuck. Then **Clear PRAM and reset**.
