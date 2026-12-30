@@ -166,10 +166,10 @@ localparam CONF_STR = {
 	// Live, and off by default to keep images safe
 	"O[13],Floppy write,Off,On;",
 	"-;",
-	"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
-	"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
+	"SC0,IMGVHDHDA,HDD 0;",
+	"SC1,IMGVHDHDA,HDD 1;",
 `ifndef SE30_NO_CDROM
-	"SC4,ISOTO*,CD-ROM (SCSI ID 3);",
+	"SC4,ISOTO*,CD;",
 `endif
 	"-;",
 `ifdef MACII
@@ -202,10 +202,11 @@ localparam CONF_STR = {
 	"P3-;",
 	"P3FC0,ROM,Load ROM;",
 	"P3-;",
-	"P3SC2,NVR,PRAM image;",
+	"P3SC2,NVR,PRAM;",
 	"P3R[3],Clear PRAM and reset;",
 	"P3-;",
 	"P3R[14],Interrupt (NMI);",
+	"P3-;",
 	"P3O[5],After Shut Down,Stay off,Restart;",
 
 	// The notice takes the blank row's place, so nothing moves

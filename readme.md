@@ -54,8 +54,8 @@ If you used an older test version of this core, move its `boot1.rom` and `boot2.
 
 ## Disks
 
-- **Hard disks** (`.img`, `.vhd`, `.hda`) are at SCSI IDs 0 and 1. An image needs an Apple partition map and driver, and [Disk Jockey](https://diskjockey.onegeekarmy.eu/) makes one that has both. Never mount the same file in both slots, and don't use a file that is read-only: the Mac isn't told, and what it writes is lost.
-- **CD-ROM** (`.iso`, `.toast`) is at SCSI ID 3, for data discs. The System needs Apple's CD-ROM extension to read them.
+- **HDD 0** and **HDD 1** (`.img`, `.vhd`, `.hda`) are at SCSI IDs 0 and 1. An image needs an Apple partition map and driver, and [Disk Jockey](https://diskjockey.onegeekarmy.eu/) makes one that has both. Never mount the same file in both slots, and don't use a file that is read-only: the Mac isn't told, and what it writes is lost.
+- **CD** mounts data discs (`.iso`, `.toast`) in the CD-ROM drive at SCSI ID 3. The System needs Apple's CD-ROM extension to read them.
 - **Floppies** can be raw images (`.dsk`, `.img`), DiskCopy 4.2 or MOOF. They are write-protected until **Floppy write** is turned on. Set it before you mount the disk, and don't turn it off while the Mac is writing. Eject a disk from within the Mac before mounting another.
 
 Shut the Mac down before you reset the core or switch to another one.
@@ -64,7 +64,7 @@ Shut the Mac down before you reset the core or switch to another one.
 
 - **MMU** picks the AMU, as the Mac II was sold, or the 68851. Mac OS works with either; A/UX needs the 68851.
 - **Input > Mouse speed** slows a modern mouse down. **Swap Alt/Win keys** swaps Command and Option: normally Alt is Command and the Windows key is Option.
-- **Advanced > PRAM image** keeps settings such as the start-up disk and the number of colours. Copy the blank `MacII.nvr` from [releases](releases) to `games/MACII` and pick it once. A new image loads at the next **Apply and reset**.
+- **Advanced > PRAM** keeps settings such as the start-up disk and the number of colours. Copy the blank `MacII.nvr` from [releases](releases) to `games/MACII` and pick it once. A new image loads at the next **Apply and reset**.
 - **Advanced > Clear PRAM and reset** goes back to default settings and restarts the Mac.
 - **Advanced > Interrupt (NMI)** is the programmer's switch.
 - **Advanced > After Shut Down** leaves the Mac off, or restarts it. When it is off, **Apply and reset** turns it on again.
