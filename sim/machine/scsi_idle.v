@@ -1,20 +1,25 @@
 // scsi_idle.v - for sim/machine only: an idle stand-in for the MacPlus
-// core's `scsi` target (rtl/scsi.v, kept byte-exact, SE30_PLAN.md 9.8).
+// core's `scsi` target (rtl/scsi.v, SE30_PLAN.md 9.8).
 // ModelSim's vlog rejects rtl/scsi.v's forward references (vlog-2730,
 // `data_cnt` used before its declaration) in Verilog and SystemVerilog
 // mode alike; Quartus and Icarus accept them.  The machine bench mounts no
 // disk, so its targets never answer selection - which is what this does.
-// The real target is benched in sim/scsi_seam (Icarus) and elaborated by
+// The real target is benched in sim/toolbox (Icarus) and elaborated by
 // Quartus.
 
 `timescale 1ns/1ps
 
 module scsi #(
   parameter [2:0] ID = 0,
+  parameter TOOLBOX_ENABLE = 0, CDCHANGER_ENABLE = 0, TB_ADDRW = 9,
   parameter CDROM = 0,
   parameter CD_AUDIO = 0,
   parameter SPINUP_LOG = 27
 ) (
+  input         tb_mounted, tb_ack, tb_buff_wr,
+  output [31:0] tb_lba,
+  output        tb_rd, tb_wr,
+  output [15:0] tb_buff_din,
   input         clk,
   input         rst,
   input         sys_rst,
@@ -46,6 +51,7 @@ module scsi #(
   output signed [15:0] cd_snd_l,
   output signed [15:0] cd_snd_r
 );
+  assign {tb_lba, tb_rd, tb_wr, tb_buff_din} = 0;
   assign {bsy, msg, cd, io, req} = 5'b00000;
   assign dout = 8'h00;
   assign io_lba = 32'd0;

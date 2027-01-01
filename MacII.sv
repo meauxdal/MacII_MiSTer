@@ -239,10 +239,8 @@ wire         ioctl_wait;
 //
 // Main's slots differ (the h_* wires below) and follow its Mac SCSI
 // family (MacLC.sv VD_*, support/mac): SC0/SC1 the SCSI disks, SC2 the
-// PRAM, SC4 the CD, S6 the internal floppy, S8 the external one.  3 and 5
-// are held for the family's BlueSCSI Toolbox and CD changer; 7 is unused
-// (it shares bit 7 with read-only).  Main's MacII case buffers slots 0-1's
-// writes (mac_disk.cpp) and serves the rest generically.
+// PRAM, SC4 the CD, S6 the internal floppy, S8 the external one.  Slot 3
+// carries both BlueSCSI services. Slot 7 shares bit 7 with read-only.
 // The data bus is shared; each client takes sd_buff_wr only under its own
 // sd_ack.
 wire   [5:0] img_mounted;
@@ -285,19 +283,20 @@ assign sd_rd[5]       = pram_sd_rd;
 assign sd_wr          = {pram_sd_wr, 1'b0, scsi_io_wr[1:0], flp2_sd_wr, flp_sd_wr};   // the CD never writes
 
 // Main's slot j is the core's index q(j): 0->2, 1->3, 2->5, 4->4, 6->0,
-// 8->1; slots 3, 5 and 7 are empty
+// 8->1; slot 3 goes directly to SCSI. Slots 5 and 7 are empty.
 wire   [8:0] h_img_mounted, h_sd_ack;
 wire  [31:0] h_sd_lba[9];
 wire   [5:0] h_sd_blk_cnt[9];
 wire  [15:0] h_sd_buff_din[9];
 assign img_mounted      = {h_img_mounted[2], h_img_mounted[4], h_img_mounted[1], h_img_mounted[0], h_img_mounted[8], h_img_mounted[6]};
 assign sd_ack           = {h_sd_ack[2], h_sd_ack[4], h_sd_ack[1], h_sd_ack[0], h_sd_ack[8], h_sd_ack[6]};
-wire   [8:0] h_sd_rd    = {sd_rd[1], 1'b0, sd_rd[0], 1'b0, sd_rd[4], 1'b0, sd_rd[5], sd_rd[3], sd_rd[2]};
-wire   [8:0] h_sd_wr    = {sd_wr[1], 1'b0, sd_wr[0], 1'b0, sd_wr[4], 1'b0, sd_wr[5], sd_wr[3], sd_wr[2]};
+wire tb_rd, tb_wr;
+wire   [8:0] h_sd_rd    = {sd_rd[1], 1'b0, sd_rd[0], 1'b0, sd_rd[4], tb_rd, sd_rd[5], sd_rd[3], sd_rd[2]};
+wire   [8:0] h_sd_wr    = {sd_wr[1], 1'b0, sd_wr[0], 1'b0, sd_wr[4], tb_wr, sd_wr[5], sd_wr[3], sd_wr[2]};
 assign h_sd_lba[0]      = sd_lba[2];      assign h_sd_blk_cnt[0]  = sd_blk_cnt[2];      assign h_sd_buff_din[0] = sd_buff_din[2];
 assign h_sd_lba[1]      = sd_lba[3];      assign h_sd_blk_cnt[1]  = sd_blk_cnt[3];      assign h_sd_buff_din[1] = sd_buff_din[3];
 assign h_sd_lba[2]      = sd_lba[5];      assign h_sd_blk_cnt[2]  = sd_blk_cnt[5];      assign h_sd_buff_din[2] = sd_buff_din[5];
-assign h_sd_lba[3]      = 32'd0;          assign h_sd_blk_cnt[3]  = 6'd0;               assign h_sd_buff_din[3] = 16'd0;
+assign h_sd_blk_cnt[3]  = 6'd0;
 assign h_sd_lba[4]      = sd_lba[4];      assign h_sd_blk_cnt[4]  = sd_blk_cnt[4];      assign h_sd_buff_din[4] = sd_buff_din[4];
 assign h_sd_lba[5]      = 32'd0;          assign h_sd_blk_cnt[5]  = 6'd0;               assign h_sd_buff_din[5] = 16'd0;
 assign h_sd_lba[6]      = sd_lba[0];      assign h_sd_blk_cnt[6]  = sd_blk_cnt[0];      assign h_sd_buff_din[6] = sd_buff_din[0];
@@ -988,6 +987,8 @@ se30_machine #(.EXT_DRIVE(EXT_DRIVE), .CDROM_EN(CDROM_EN), .IICX(IICX),
 	.dbg_adb(dbg_adb), .dbg_rtc(dbg_rtc), .dbg_scsi(dbg_scsi), .dbg_scc(dbg_scc), .dbg_asc(dbg_asc), .dbg_fpu(dbg_fpu), .dbg_pace(dbg_pace),
 	.audio_l(asc_audio_l), .audio_r(asc_audio_r),
 	.scsi_img_mounted(img_mounted[4:2]), .scsi_img_blocks(img_size[40:9]),
+	.tb_mount(h_img_mounted[3]), .tb_readonly(img_readonly), .tb_ack(h_sd_ack[3]),
+	.tb_lba(h_sd_lba[3]), .tb_rd(tb_rd), .tb_wr(tb_wr), .tb_din(h_sd_buff_din[3]),
 	.scsi_io_lba(scsi_io_lba), .scsi_io_rd(scsi_io_rd), .scsi_io_wr(scsi_io_wr), .scsi_io_blk_cnt(scsi_io_blk_cnt), .scsi_io_ack(sd_ack[4:2]),
 	.scsi_sd_buff_addr(sd_buff_addr), .scsi_sd_buff_dout(sd_buff_dout), .scsi_sd_buff_din(scsi_sd_buff_din),
 	.scsi_sd_buff_wr(sd_buff_wr),

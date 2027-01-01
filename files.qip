@@ -8,6 +8,7 @@ set_global_assignment -name VERILOG_FILE rtl/tfb_scan.v
 set_global_assignment -name VERILOG_FILE rtl/iicx_nuchip.v
 set_global_assignment -name VERILOG_FILE rtl/iicx_power.v
 set_global_assignment -name VERILOG_FILE rtl/se30_ncr53c80.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/mac_toolbox_slot.sv
 set_global_assignment -name VERILOG_FILE rtl/se30_scsi.v
 set_global_assignment -name VERILOG_FILE rtl/scsi.v
 set_global_assignment -name VERILOG_FILE rtl/se30_scc.v

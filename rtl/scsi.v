@@ -80,11 +80,19 @@ module scsi
 	// drive is not playing, so a build with no disc mixes bit-identically
 	// to one without the engine. Constant 0 on a disk target.
 	output signed [15:0] cd_snd_l,
-	output signed [15:0] cd_snd_r
+	output signed [15:0] cd_snd_r,
+	input tb_mounted, tb_ack, tb_buff_wr,
+	output [31:0] tb_lba,
+	output tb_rd, tb_wr,
+	output [15:0] tb_buff_din
 );
 
 // SCSI device id
 parameter [2:0] ID = 0;
+parameter TOOLBOX_ENABLE = 0;
+parameter CDCHANGER_ENABLE = 0;
+// Log2 of the number of 16-bit words in a service buffer.
+parameter TB_ADDRW = 9;
 
 // CD-ROM personality. 0 = direct-access disk (unchanged in every respect).
 // 1 = an AppleCD SC (Sony CDU-8001, firmware 3.2i), as its own SCSI firmware
@@ -147,6 +155,8 @@ localparam PHASE_DATA_OUT    = 3'd2;
 localparam PHASE_DATA_IN     = 3'd3;
 localparam PHASE_STATUS_OUT  = 3'd4;
 localparam PHASE_MESSAGE_OUT = 3'd5;
+localparam PHASE_TB = 3'd6;
+wire tb_srv_hold, tb_stream_stall, tb_out_stalled, tb_get_abort;
 reg [2:0]  phase;
 
 // ------------ sector buffer IO controller read/write -----------------------
@@ -292,17 +302,19 @@ assign io = (phase == PHASE_DATA_OUT) || (phase == PHASE_STATUS_OUT) || (phase =
 wire   rd_cur_unfilled = (rd_cur_blk >= rd_hps_blk);
 wire   wr_ring_full    = ((data_cnt[31:9] - wr_done) >= RING_BLOCKS);
 wire   wr_unsent       = cmd_write && !cmd_aborted && (wr_pend != 23'd0);
-wire   io_busy = (phase == PHASE_DATA_OUT && cmd_read && mounted && rd_cur_unfilled) ||
+wire   io_busy = (phase == PHASE_TB) || tb_stream_stall ||
+                  (phase == PHASE_DATA_OUT && cmd_read && mounted && rd_cur_unfilled) ||
                  (phase == PHASE_DATA_IN  && cmd_write && wr_ring_full && !data_done) ||
                  (phase != PHASE_DATA_OUT && phase != PHASE_DATA_IN && (io_rd_d | io_wr | wr_unsent | (io_ack & ~ca_io_active)));
 
 // A zero-length data phase (allocation length 0) never sees an ACK edge, so
 // data_complete -- which only sets on one -- would never assert and REQ would be
 // held forever. Treat "no data expected" as done on entry.
-wire   data_done = data_complete || (data_len == 32'd0);
+wire   data_done = data_complete || tb_out_stalled || tb_get_abort || (data_len == 32'd0);
 wire   data_phase_complete = ((phase == PHASE_DATA_OUT) || (phase == PHASE_DATA_IN)) && data_done;
 
-assign req = (phase != PHASE_IDLE) && !ack && !io_busy && !data_phase_complete;
+assign req = (phase != PHASE_IDLE) && !tb_srv_hold
+           && !ack && !io_busy && !data_phase_complete;
 
 // The hold-off is io_busy's two DATA-phase clauses and nothing else. io_busy's
 // third clause covers the non-data phases, where a DACK access is already inert.
@@ -311,7 +323,7 @@ assign req = (phase != PHASE_IDLE) && !ack && !io_busy && !data_phase_complete;
 // reaches _cpuDTACK, where a spurious hold at power-on would freeze the CPU
 // with nothing to release it. Cyclone V registers do power up at 0
 // (= PHASE_IDLE), so this is belt and braces; on the CPU bus that is cheap.
-assign data_holdoff = !any_rst && ((phase == PHASE_DATA_OUT) || (phase == PHASE_DATA_IN)) && io_busy;
+assign data_holdoff = !any_rst && ((phase == PHASE_DATA_OUT) || (phase == PHASE_DATA_IN)) && (io_busy || tb_srv_hold);
 
 assign bsy = (phase != PHASE_IDLE);
 
@@ -326,6 +338,9 @@ wire [7:0] cmd_dout =
 		cmd_inquiry?inquiry_dout:
 		cmd_read_capacity?read_capacity_dout:
 		cmd_mode_sense?mode_sense_dout:
+		cmd_tb_devinfo?tb_devinfo_dout:
+		cmd_tb_debug?tb_debug_dout:
+		(cmd_tb_fs_in || cmd_cdc_in)?tb_serve:
 		cmd_request_sense?request_sense_dout:
 		cmd_cd_toc?cd_toc_dout:
 		(cmd_cd_t43f2 || cmd_cd_t43f1)?cd_toc2_dout:
@@ -575,6 +590,7 @@ endfunction
 wire [31:0] cd_ms_total32 = {25'd0, cd_ms_total(cd_page_r)};
 wire [31:0] cd_ms_len = (alloc_len < cd_ms_total32) ? alloc_len : cd_ms_total32;
 wire [7:0] mode_sense_dout =
+		mode_sense_p31 ? mode_sense_p31_byte(data_cnt) :
 		(CDROM == 0) ? hd_mode_sense_dout :
 		cd_mode_sense_byte(data_cnt, cd_page_r, cd_pc_r, cd_bs512, cd_ms_len[7:0], alloc_len >= 32'd5);
 wire [7:0] hd_mode_sense_dout =
@@ -908,6 +924,12 @@ localparam [31:0] SENSE_LEN = (CDROM != 0) ? 32'd16 : 32'd18;
 // (latched as cd_alloc10_r at command completion -- see the CD decode block)
 
 wire [31:0] data_len =
+		 cmd_tb_devinfo?tb_devinfo_len:                       // 0xD9 DEVICE INFO
+		 cmd_tb_debug_get?32'd1:                              // 0xD6 get = one flag byte
+		 (cmd_tb_fs_in || cmd_cdc_in)?{15'd0, tb_srv_len}:    // 0xD0/D1/D2 fs + 0xD7/DA CD-changer DataIn (HPS length)
+		 cmd_tb_send_prep?32'd33:                             // 0xD3 SEND PREP: 33-byte filename
+		 cmd_tb_send_data?tb_send_len:
+         (mode_sense_p31 && CDROM != 0) ? ((alloc_len < 32'd56) ? alloc_len : 32'd56) :
 		 cmd_read_capacity?32'd8:
 		 cmd_read?{ 7'd0, tlen, 9'd0 }:   // read command length is in 512 bytes blocks
 		 cmd_write?{ 7'd0, tlen, 9'd0 }:  // write command length is in 512 bytes blocks
@@ -1000,19 +1022,428 @@ end
 wire [7:0] op_code = cmd[0];
 wire [2:0] cmd_group = op_code[7:5];
 
+// BlueSCSI transport adapted from MacLC_MiSTer fc5c5b3, rtl/scsi.v.
+wire mode_sense_p31 = (TOOLBOX_ENABLE || CDCHANGER_ENABLE) && tb_ready &&
+                      cmd_mode_sense && (cmd[2][5:0] == 6'h31);
+function [7:0] mode_sense_p31_byte;
+	input [31:0] cnt;
+	begin
+		mode_sense_p31_byte =
+			(cnt == 32'd0 )?8'd55:   // mode data length = 56 - 1
+			(cnt == 32'd3 )?8'd8:    // block descriptor length
+			(cnt == 32'd10)?8'd2:    // block length 0x000200 (512); #blocks = 0
+			(cnt == 32'd12)?8'h31:   // page code 0x31
+			(cnt == 32'd13)?8'h2a:   // page length = 42
+			(cnt == 32'd14)?"B":(cnt == 32'd15)?"l":(cnt == 32'd16)?"u":(cnt == 32'd17)?"e":
+			(cnt == 32'd18)?"S":(cnt == 32'd19)?"C":(cnt == 32'd20)?"S":(cnt == 32'd21)?"I":
+			(cnt == 32'd22)?" ":(cnt == 32'd23)?"i":(cnt == 32'd24)?"s":(cnt == 32'd25)?" ":
+			(cnt == 32'd26)?"t":(cnt == 32'd27)?"h":(cnt == 32'd28)?"e":(cnt == 32'd29)?" ":
+			(cnt == 32'd30)?"B":(cnt == 32'd31)?"E":(cnt == 32'd32)?"S":(cnt == 32'd33)?"T":
+			(cnt == 32'd34)?" ":(cnt == 32'd35)?"S":(cnt == 32'd36)?"T":(cnt == 32'd37)?"O":
+			(cnt == 32'd38)?"L":(cnt == 32'd39)?"E":(cnt == 32'd40)?"N":(cnt == 32'd41)?" ":
+			(cnt == 32'd42)?"F":(cnt == 32'd43)?"R":(cnt == 32'd44)?"O":(cnt == 32'd45)?"M":
+			(cnt == 32'd46)?" ":(cnt == 32'd47)?"B":(cnt == 32'd48)?"L":(cnt == 32'd49)?"U":
+			(cnt == 32'd50)?"E":(cnt == 32'd51)?"S":(cnt == 32'd52)?"C":(cnt == 32'd53)?"S":
+			(cnt == 32'd54)?"I":     // byte 55 = NUL (falls through); rest = 0
+			8'h00;
+	end
+endfunction
+assign tb_lba = tb_lba_r;
+assign tb_rd  = tb_rd_r;
+// One service per enabled target. The mux adds the changer tag outside
+// this module. SEND payload begins at byte 16. Ship complete tail blocks
+// before committing the ten-byte CDB at LBA 0. Read status at LBA 0,
+// then stream the response from LBA 1 onward.
+assign tb_wr  = tb_wr_r;
+localparam TBS_IDLE=4'd0, TBS_LOAD=4'd1, TBS_REQ=4'd2, TBS_STAT=4'd3,
+           TBS_LATCH=4'd4, TBS_DATA=4'd5, TBS_RDY=4'd6,
+           TBS_STREAM=4'd8,   // GET: keep fetching while the Mac is served
+           TBS_COLL=4'd9,     // SEND: watch the DataOut phase fill sectors
+           TBS_COLLW=4'd10,   // SEND: a streamed sector write is in flight
+           TBS_LATCH2=4'd11;  // status block: settle + read the length's bit 16
+reg [3:0]  tb_state = TBS_IDLE;
+reg        tb_rd_r, tb_wr_r;
+reg [31:0] tb_lba_r;
+reg [7:0]  tb_status;
+// Status bytes 2-3 carry the low 16 bits. Byte 4 bit 0 permits a 64 KiB response.
+reg [16:0] tb_len;
+reg [3:0]  tb_load_w;
+reg [3:0]  tb_settle;   // status-latch settle for the registered port-B (q_b) reads
+reg [17:0] tb_to;       // per-sector retry timer for streaming I/O
+reg        old_tb_ack;
+reg [7:0]  tb_fetch_sec;    // which 512B sector the HPS transfer is landing on / reading from.
+reg [8:0]  tb_sec_done;
+reg        tb_fetch_busy;   // a streamed sector read is outstanding
+reg [4:0]  tb_col_slot;
+reg [7:0]  tb_col_lba;
+reg [7:0]  tb_ship_done;    // logical sectors handed to the HPS so far
+reg        tb_send_fault;
+reg [4:0]  tb_ship_slot;    // rotating ring slot of the NEXT sector to ship (1..TB_MAXSEC-1)
+// Multi-block SEND uses the running block position in the outgoing CDB.
+reg [23:0] tb_send_pos = 24'd0;
+reg  [9:0] tb_retry;        // status-block re-looks / data-fetch re-arms / ship re-arms (per sector)
+// Retry status reads without replaying the command or committing an upload twice.
+localparam [9:0] TB_RETRY_MAX = 10'd96;
+localparam [9:0] TB_STALL_RETRY_MAX = 10'd512;
+reg        tb_get_fault = 1'b0;
+// Main announces each service once per core load. A SCSI reset preserves readiness.
+
+reg tb_ready = 1'b0;
+always @(posedge clk) if ((TOOLBOX_ENABLE || CDCHANGER_ENABLE) && tb_mounted) tb_ready <= 1'b1;
+
+wire [7:0] tb_buf0_qa, tb_buf1_qa;     // HPS read-back (the CDB, during request)
+wire [7:0] tb_buf0_da = sd_buff_dout[7:0];
+wire [7:0] tb_buf1_da = sd_buff_dout[15:8];
+assign tb_buff_din = {tb_buf1_qa, tb_buf0_qa};
+wire       tb_hps_wr  = tb_buff_wr & tb_ack;            // HPS fills the slot
+// Collect guest bytes on ACK, independently of disk-image writes.
+wire       tb_collect = (phase == PHASE_DATA_IN) && cmd_tb_send;
+wire       tb_col_wr0 = tb_collect && stb_ack && ~data_cnt[0];
+wire       tb_col_wr1 = tb_collect && stb_ack &&  data_cnt[0];
+wire [16:0] tb_col_lin  = {1'b0, data_cnt[15:0]} + 17'd16;   // linear block byte
+wire [7:0]  tb_col_word = tb_col_lin[8:1];                   // word within the sector
+wire [12:0] tb_b_addr13 = (tb_state == TBS_LOAD)   ? {9'd0, tb_load_w}
+                        : (tb_state == TBS_LATCH2) ? 13'd2   // status bytes 4,5
+                        : tb_collect               ? {tb_col_slot, tb_col_word}
+                        :                             data_cnt[13:1];
+// Keep one payload slot free while the host drains the ring.
+wire tb_col_sec_full = tb_collect && stb_ack && (tb_col_lin[8:0] == 9'h1ff);
+wire tb_col_stall = tb_collect && !tb_send_fault && ((tb_col_lba - tb_ship_done) >= ({3'b0, TB_MAXSEC} - 8'd1));
+wire tb_ship_pending = (tb_col_lba != 8'd0) && (tb_ship_done < (tb_col_lba - 8'd1));
+wire [TB_ADDRW-1:0] tb_b_addr = tb_b_addr13[TB_ADDRW-1:0];
+wire [12:0] tb_hps_addr13 = {tb_fetch_sec[4:0], sd_buff_addr[7:0]};
+wire [TB_ADDRW-1:0] tb_hps_addr = tb_hps_addr13[TB_ADDRW-1:0];
+wire       tb_b_wr0   = (tb_state == TBS_LOAD) || tb_col_wr0;
+wire       tb_b_wr1   = (tb_state == TBS_LOAD) || tb_col_wr1;
+wire       tb_send_fixoff = cmd_tb_send_data && (cmd[6] > 8'd1);
+wire [7:0] tb_load_b0 = (tb_send_fixoff && (tb_load_w == 4'd2)) ? tb_send_pos[15:8]
+                      : cmd[{tb_load_w[2:0], 1'b0}];   // even CDB byte
+wire [7:0] tb_load_b1 = (tb_send_fixoff && (tb_load_w == 4'd1)) ? tb_send_pos[23:16]
+                      : (tb_send_fixoff && (tb_load_w == 4'd2)) ? tb_send_pos[7:0]
+                      : cmd[{tb_load_w[2:0], 1'b1}];   // odd  CDB byte
+wire [7:0] tb_b_d0    = (tb_state == TBS_LOAD) ? tb_load_b0 : din;   // CDB even byte, else payload byte
+wire [7:0] tb_b_d1    = (tb_state == TBS_LOAD) ? tb_load_b1 : din;   // CDB odd  byte, else payload byte
+
+reg [15:0] tb_status_length;
+reg [2:0] tb_header_seen;
+always @(posedge clk) begin
+	if (tb_state != TBS_STAT && (tb_state != TBS_LATCH || tb_settle == 0))
+		tb_header_seen <= 0;
+	else if (tb_hps_wr && sd_buff_addr < 3)
+		tb_header_seen[sd_buff_addr[1:0]] <= 1'b1;
+	if (tb_hps_wr && tb_state == TBS_STAT && sd_buff_addr == 8'd1)
+		tb_status_length <= {tb_buf0_da, tb_buf1_da};
+end
+
+wire [7:0] tb0_dout, tb1_dout;
+scsi_dpram #(.ADDRWIDTH(TB_ADDRW)) tb_buf0 (
+	.clock(clk),
+	.address_a(tb_hps_addr), .data_a(tb_buf0_da), .wren_a(tb_hps_wr), .q_a(tb_buf0_qa),
+	.address_b(tb_b_addr), .data_b(tb_b_d0), .wren_b(tb_b_wr0), .q_b(tb0_dout)
+);
+scsi_dpram #(.ADDRWIDTH(TB_ADDRW)) tb_buf1 (
+	.clock(clk),
+	.address_a(tb_hps_addr), .data_a(tb_buf1_da), .wren_a(tb_hps_wr), .q_a(tb_buf1_qa),
+	.address_b(tb_b_addr), .data_b(tb_b_d1), .wren_b(tb_b_wr1), .q_b(tb1_dout)
+);
+
+wire  [7:0] tb_serve           = data_cnt[0] ? tb1_dout : tb0_dout;
+
+localparam [4:0] TB_MAXSEC = 1 << (TB_ADDRW - 8);   // buffer RING slots: TB_ADDRW=12 => 16
+localparam [8:0] TB_SEC_MAX = 9'd128;
+wire [8:0] tb_nsec_raw = {1'd0, tb_len[16:9]} + {8'd0, |tb_len[8:0]};  // ceil(tb_len/512)
+wire [8:0] tb_nsec = (tb_nsec_raw == 9'd0)          ? 9'd1
+                   : (tb_nsec_raw > TB_SEC_MAX)     ? TB_SEC_MAX
+                   :                                  tb_nsec_raw;
+localparam [16:0] TB_SRV_MAX = {TB_SEC_MAX, 8'd0} << 1;        // TB_SEC_MAX * 512 = 64 KB
+wire [16:0] tb_srv_len = (tb_len > TB_SRV_MAX) ? TB_SRV_MAX : tb_len;
+// Stall before crossing a sector boundary until the next sector is resident.
+wire [8:0]  tb_srv_sec       = {1'b0, data_cnt[16:9]};
+wire [16:0] tb_srv_byte_ah   = data_cnt[16:0] + 17'd3;
+wire [8:0]  tb_srv_sec_ahead = {1'b0, tb_srv_byte_ah[16:9]};
+
+always @(posedge clk) begin
+	old_tb_ack <= tb_ack;
+	if (any_rst || wdog_abort || tb_out_stalled) begin
+		tb_send_pos <= 0;
+		tb_state <= TBS_IDLE; tb_rd_r <= 1'b0; tb_wr_r <= 1'b0; tb_lba_r <= 32'd0;
+		tb_status <= 8'h02; tb_len <= 17'd0; tb_load_w <= 4'd0; tb_settle <= 4'd0; tb_to <= 18'd0;
+		tb_fetch_sec <= 8'd0; tb_retry <= 10'd0; tb_get_fault <= 1'b0;
+		tb_sec_done <= 9'd0; tb_fetch_busy <= 1'b0; tb_col_slot <= 5'd0; tb_col_lba <= 8'd0;
+		tb_ship_done <= 8'd0; tb_ship_slot <= 5'd1;
+		tb_send_fault <= 1'b0;
+	end else if (TOOLBOX_ENABLE || CDCHANGER_ENABLE) begin
+		// Ring slot zero is reserved for the CDB and the first 496 payload bytes.
+		if (tb_col_sec_full) begin
+			tb_col_slot <= (tb_col_slot >= (TB_MAXSEC - 5'd1)) ? 5'd1 : (tb_col_slot + 5'd1);
+			tb_col_lba  <= tb_col_lba + 8'd1;
+		end
+		case (tb_state)
+		TBS_IDLE: begin
+			tb_load_w <= 4'd0;
+			tb_fetch_sec <= 8'd0;   // sector-0 addressing for the next LOAD/REQ/STAT
+			tb_retry <= 10'd0;                    // per-round-trip
+			tb_get_fault <= 1'b0;                // consumed by the phase FSM by now
+			// Serving can outlive this FSM. Reset tb_sec_done only at the next fetch.
+			if (phase == PHASE_TB) begin
+				tb_send_fault <= 0;
+				tb_state <= TBS_LOAD;
+			end
+			else if ((phase == PHASE_DATA_IN) && cmd_tb_send_pay) begin
+				tb_col_slot <= 5'd0; tb_col_lba <= 8'd0;
+				tb_ship_done <= 8'd0; tb_ship_slot <= 5'd1;
+				tb_send_fault <= 1'b0;   // per-chunk
+				tb_state <= TBS_COLL;
+			end
+		end
+		// Drain sectors in order. Ship a short tail before the CDB.
+		TBS_COLL: begin
+			if (tb_send_fault) begin
+				// Drain the guest data phase without committing a damaged chunk.
+				if (phase == PHASE_TB) begin
+					tb_status <= 8'h02; tb_len <= 0; tb_state <= TBS_RDY;
+				end
+			end else if (tb_ship_pending) begin
+				tb_fetch_sec <= {3'd0, tb_ship_slot};
+				tb_lba_r     <= {24'd0, tb_ship_done + 8'd1};   // strictly in order
+				tb_wr_r      <= 1'b1;
+				tb_to        <= 18'd0;
+				tb_retry     <= 10'd0;   // per-sector ship budget
+				tb_state     <= TBS_COLLW;
+			end else if (phase == PHASE_TB) begin
+				if ((tb_col_lba != 8'd0) && (tb_col_lin[8:0] != 9'd0)) begin
+					tb_fetch_sec <= {3'd0, tb_col_slot};
+					tb_lba_r     <= {24'd0, tb_col_lba};
+					tb_wr_r      <= 1'b1;
+					tb_to        <= 18'd0;
+					tb_retry     <= 10'd0;
+					tb_col_lba   <= 8'd0;   // one-shot: do not ship it twice
+					tb_state     <= TBS_COLLW;
+				end else begin
+					tb_fetch_sec <= 8'd0;
+					tb_state     <= TBS_LOAD;
+				end
+			end else if (phase != PHASE_DATA_IN) tb_state <= TBS_IDLE;  // aborted
+		end
+		// Pin the slot and LBA across retries. Report exhaustion as CHECK.
+		TBS_COLLW: begin
+			if (tb_ack) tb_wr_r <= 1'b0;
+			tb_to <= tb_to + 1'b1;
+			if (old_tb_ack & ~tb_ack) begin
+				tb_ship_done <= tb_ship_done + 8'd1;
+				tb_ship_slot <= (tb_ship_slot >= (TB_MAXSEC - 5'd1)) ? 5'd1 : (tb_ship_slot + 5'd1);
+				tb_retry     <= 10'd0;
+				tb_state     <= TBS_COLL;
+			end else if (&tb_to) begin
+				if (tb_retry != TB_STALL_RETRY_MAX) begin
+					tb_retry <= tb_retry + 1'b1;
+					tb_to    <= 18'd0;
+					if (!tb_ack) tb_wr_r <= 1'b1;
+				end else begin
+					tb_send_fault <= 1'b1;
+					tb_ship_done  <= tb_ship_done + 8'd1;
+					tb_ship_slot  <= (tb_ship_slot >= (TB_MAXSEC - 5'd1)) ? 5'd1 : (tb_ship_slot + 5'd1);
+					tb_wr_r       <= 1'b0;
+					tb_state      <= TBS_COLL;
+				end
+			end
+		end
+		// Publish the CDB after all payload blocks have been acknowledged.
+		TBS_LOAD:
+			if (tb_load_w == 4'd4) begin
+				tb_fetch_sec <= 8'd0;   // the CDB block is ring slot 0
+				if (cmd_tb_send_prep)      tb_send_pos <= 24'd0;
+				else if (cmd_tb_send_data) tb_send_pos <= tb_send_pos + {8'd0, tb_send_len[24:9]};
+				tb_wr_r <= 1'b1; tb_lba_r <= 32'd0; tb_state <= TBS_REQ;
+			end else tb_load_w <= tb_load_w + 1'b1;
+		TBS_REQ: begin
+			if (tb_ack) tb_wr_r <= 1'b0;
+			if (old_tb_ack & ~tb_ack) begin
+				tb_rd_r <= 1'b1; tb_lba_r <= 32'd0; tb_to <= 18'd0; tb_state <= TBS_STAT;
+			end
+		end
+		// Main may still be preparing the response. Require a fresh status header.
+		TBS_STAT: begin
+			if (tb_ack) tb_rd_r <= 1'b0;
+			if (old_tb_ack & ~tb_ack) begin
+				tb_settle <= 4'd8; tb_state <= TBS_LATCH;
+			end
+		end
+		TBS_LATCH:
+			if (tb_settle != 4'd0) tb_settle <= tb_settle - 1'b1;
+			else if (&tb_header_seen && tb1_dout == 8'hb5) begin            // signature ok (byte 1)
+				tb_status <= tb0_dout;   // byte 0 = SCSI status
+				tb_len[15:0] <= tb_status_length;
+				tb_settle <= 4'd8;
+				tb_state  <= TBS_LATCH2;
+			end else if (tb_retry != TB_RETRY_MAX) begin
+				tb_retry <= tb_retry + 1'b1;
+				tb_rd_r  <= 1'b1;
+				tb_lba_r <= 32'd0;
+				tb_to    <= 18'd0;
+				tb_state <= TBS_STAT;
+			end else begin                               // no real handler -> CHECK
+				tb_status <= 8'h02; tb_len <= 17'd0; tb_rd_r <= 0; tb_state <= TBS_RDY;
+			end
+		// Wait for ACK to fall before requesting data, even after a timeout.
+		TBS_LATCH2:
+			if (tb_settle != 4'd0) tb_settle <= tb_settle - 1'b1;
+			else if (!tb_ack) begin
+				tb_len[16] <= tb0_dout[0];
+				if ({tb0_dout[0], tb_len[15:0]} != 17'd0) begin
+					tb_rd_r <= 1'b1; tb_lba_r <= 32'd1; tb_fetch_sec <= 8'd0; tb_to <= 18'd0;
+					tb_sec_done <= 9'd0; tb_fetch_busy <= 1'b1; tb_retry <= 10'd0;
+					tb_state <= TBS_DATA;
+				end else tb_state <= TBS_RDY;                // status-only
+			end
+		// Fetch the first response sector before releasing the SCSI data phase.
+		TBS_DATA: begin
+			if (tb_ack) tb_rd_r <= 1'b0;
+			tb_to <= tb_to + 1'b1;
+			if (old_tb_ack & ~tb_ack) begin
+				tb_retry    <= 10'd0;                       // per-sector budget
+				tb_sec_done <= tb_sec_done + 9'd1;         // this sector is resident
+				if (({1'd0, tb_fetch_sec} + 9'd1) >= tb_nsec) begin
+					tb_fetch_busy <= 1'b0;
+					tb_state <= TBS_RDY;
+				end else begin
+					tb_fetch_sec  <= tb_fetch_sec + 8'd1;
+					tb_lba_r      <= tb_lba_r + 32'd1;
+					tb_rd_r       <= 1'b1;
+					tb_to         <= 18'd0;
+					tb_fetch_busy <= 1'b1;
+					tb_state      <= TBS_STREAM;
+				end
+			end else if (&tb_to) begin
+				if (tb_retry != TB_STALL_RETRY_MAX) begin
+					tb_retry <= tb_retry + 1'b1;
+					tb_to    <= 18'd0;
+					if (!tb_ack) tb_rd_r <= 1'b1;
+				end else begin
+					tb_status <= 8'h02; tb_len <= 17'd0;
+					tb_rd_r <= 1'b0; tb_fetch_busy <= 1'b0;
+					tb_state <= TBS_RDY;
+				end
+			end
+		end
+		// Overlap subsequent fetches with the guest draining the ring.
+		TBS_STREAM: begin
+			if (tb_ack) tb_rd_r <= 1'b0;
+			tb_to <= tb_to + 1'b1;
+			if (tb_fetch_busy) begin
+				if (old_tb_ack & ~tb_ack) begin
+					tb_retry      <= 10'd0;                 // per-sector budget
+					tb_fetch_busy <= 1'b0;
+					tb_sec_done   <= tb_sec_done + 9'd1;
+					if (({1'd0, tb_fetch_sec} + 9'd1) >= tb_nsec) tb_state <= TBS_RDY;
+				end else if (&tb_to) begin
+					if (tb_retry != TB_STALL_RETRY_MAX) begin
+						tb_retry <= tb_retry + 1'b1;
+						tb_to    <= 18'd0;
+						if (!tb_ack) tb_rd_r <= 1'b1;      // re-arm (see TBS_DATA)
+					end else begin
+						tb_get_fault  <= 1'b1;
+						tb_rd_r       <= 1'b0;
+						tb_fetch_busy <= 1'b0;
+						tb_state      <= TBS_RDY;
+					end
+				end
+			end else if (({1'd0, tb_fetch_sec} + 9'd1) >= tb_nsec) tb_state <= TBS_RDY;
+			else if (!tb_ack &&
+			         (({1'd0, tb_fetch_sec} + 9'd1) < (tb_srv_sec + {4'd0, TB_MAXSEC}))) begin
+				tb_fetch_sec  <= tb_fetch_sec + 8'd1;
+				tb_lba_r      <= tb_lba_r + 32'd1;
+				tb_rd_r       <= 1'b1;
+				tb_to         <= 18'd0;
+				tb_fetch_busy <= 1'b1;
+			end
+		end
+		TBS_RDY: if (phase != PHASE_TB) tb_state <= TBS_IDLE;
+		default: tb_state <= TBS_IDLE;
+		endcase
+	end
+end
+wire       cmd_tb_devinfo   = TOOLBOX_ENABLE && tb_ready && (op_code == 8'hd9);      // DEVICE INFO
+wire       cmd_tb_fs_in     = TOOLBOX_ENABLE && (op_code == 8'hd0 || op_code == 8'hd1 || op_code == 8'hd2); // LIST/GET/COUNT (HPS round-trip, DataIn)
+// SEND PREP has a 33-byte filename. SEND END has no data phase.
+wire       cmd_tb_send_prep = TOOLBOX_ENABLE && (op_code == 8'hd3);   // SEND FILE PREP (33-B name)
+wire       cmd_tb_send_data = TOOLBOX_ENABLE && (op_code == 8'hd4);   // SEND FILE DATA (chunk)
+wire       cmd_tb_send_end  = TOOLBOX_ENABLE && (op_code == 8'hd5);   // SEND FILE END (no payload)
+wire       cmd_tb_send      = cmd_tb_send_prep || cmd_tb_send_data || cmd_tb_send_end;
+wire       cmd_tb_send_pay  = cmd_tb_send_prep || cmd_tb_send_data;   // has a DataOut payload
+// CDB byte 6 counts complete sectors. Legacy senders specify zero for one.
+localparam [31:0] TB_SEND_CAP = (TB_ADDRW >= 12) ? 32'd65536 : 32'd512;
+wire [31:0] tb_send_raw = (cmd[6] != 8'd0) ? {15'd0, cmd[6], 9'd0} : 32'd512;
+wire [31:0] tb_send_len = (tb_send_raw > TB_SEND_CAP) ? TB_SEND_CAP : tb_send_raw;
+wire       cmd_tb_debug     = TOOLBOX_ENABLE && tb_ready && (op_code == 8'hd6);      // TOGGLE DEBUG
+wire       cmd_tb_debug_get = cmd_tb_debug && (cmd[1] != 8'd0);    // CDB[1]!=0 -> read flag
+wire       tb_devinfo_caps  = cmd_tb_devinfo && (cmd[1] == 8'h01); // subcmd 1 = capabilities
+wire [31:0] tb_devinfo_alloc = (cmd[8] == 8'd0) ? 32'd8 : {24'd0, cmd[8]};
+wire [31:0] tb_devinfo_len   = (tb_devinfo_alloc < 32'd8) ? tb_devinfo_alloc : 32'd8;
+wire      tb_out_active = (phase == PHASE_DATA_IN) && cmd_tb_send_data;
+reg [15:0] tb_out_to    = 16'd0;
+reg        tb_out_stall_r = 1'b0;
+always @(posedge clk) begin
+	if (!tb_out_active)     begin tb_out_to <= 16'd0; tb_out_stall_r <= 1'b0; end
+	else if (stb_adv || tb_col_stall) tb_out_to <= 16'd0;
+	else if (!(&tb_out_to))       tb_out_to <= tb_out_to + 1'b1;
+	else                          tb_out_stall_r <= 1'b1;
+end
+assign tb_out_stalled = tb_out_active && tb_out_stall_r;
+
+// Allow the synchronous byte RAM to settle before each SCSI request.
+wire      tb_srv_active = (phase == PHASE_DATA_OUT) && (cmd_tb_fs_in || cmd_cdc_in);
+assign tb_get_abort = tb_srv_active && tb_get_fault;
+reg [3:0] tb_srv_settle = 4'd0;
+always @(posedge clk) begin
+	if (!tb_srv_active)                tb_srv_settle <= 4'd12;  // armed for the first byte
+	else if (stb_adv)                  tb_srv_settle <= 4'd8;
+	else if (tb_srv_settle != 4'd0)    tb_srv_settle <= tb_srv_settle - 1'b1;
+end
+assign tb_srv_hold = tb_srv_active && (tb_srv_settle != 4'd0);
+
+// Back-pressure both directions when a sector is unavailable.
+wire tb_get_stall = tb_srv_active &&
+                    ((tb_srv_sec >= tb_sec_done) ||
+                     ((tb_srv_sec_ahead < tb_nsec) && (tb_srv_sec_ahead >= tb_sec_done)));
+assign tb_stream_stall = tb_get_stall || tb_col_stall;
+localparam [7:0] TB_CAPS = 8'h82;   // bit 7 = vendor multi-block GET; bit 1 = CAP_LARGE_SEND
+function [7:0] tb_caps_byte;
+	input [31:0] cnt;
+	begin
+		tb_caps_byte = (cnt == 32'd1) ? TB_CAPS : 8'h00;
+	end
+endfunction
+wire [7:0] tb_devinfo_dout       = tb_devinfo_caps ? tb_caps_byte(data_cnt)       : (data_cnt       == {29'd0, ID}) ? 8'h00 : 8'hff;
+reg        tb_debug_flag;
+wire [7:0] tb_debug_dout       = (data_cnt       == 32'd0) ? {7'd0, tb_debug_flag} : 8'h00;
+always @(posedge clk) begin
+	if (any_rst) tb_debug_flag <= 1'b0;
+	else if (cmd_cpl && (phase == PHASE_CMD_IN) && cmd_tb_debug && (cmd[1] == 8'd0))
+		tb_debug_flag <= (cmd[2] != 8'd0);
+end
+wire       cmd_cdc_list  = CDCHANGER_ENABLE && tb_ready && (op_code == 8'hd7);
+wire       cmd_cdc_count = CDCHANGER_ENABLE && tb_ready && (op_code == 8'hda);
+wire       cmd_cdc_set   = CDCHANGER_ENABLE && tb_ready && (op_code == 8'hd8);
+wire       cmd_cdc_in    = cmd_cdc_list || cmd_cdc_count; // DataIn: serve HPS list/count
+wire       cmd_cdc_tb    = cmd_cdc_in   || cmd_cdc_set;    // any changer op -> HPS round-trip
+
+
 // check if a complete command has been received
 wire       cmd_cpl = cmd6_cpl || cmd10_cpl || cmd12_cpl || cmd1_cpl;
-// The AppleCD SC reads the rest of a CDB only for opcodes $00-$3F and $C0-$CF
-// ($032F-$0342); any other opcode goes to ILLEGAL REQUEST ($1E55) after its
+// Except for the ten-byte Toolbox commands, the AppleCD SC reads
+// a full CDB only for $00-$3F and $C0-$CF. Other opcodes fail after the
 // first byte, the target moving to STATUS with the CDB unread.
-wire       cmd_cd_badgrp = (CDROM != 0) && !((op_code[7:6] == 2'b00) || (op_code[7:4] == 4'hc));
+// Consume the full vendor CDB even when the service is unavailable.
+wire       cmd_toolbox_op = (op_code >= 8'hd0) && (op_code <= 8'hda);
+wire       cmd_cd_badgrp = !cmd_toolbox_op && (CDROM != 0) && !((op_code[7:6] == 2'b00) || (op_code[7:4] == 4'hc));
 wire       cmd1_cpl = cmd_cd_badgrp && (cmd_cnt == 1);
 wire       cmd6_cpl = (cmd_group == 3'b000) && (cmd_cnt == 6);
 // Apple CD vendor commands 0xC0-0xCE are ALL 10-byte CDBs (MAME
 // nscsi_cdrom_apple_device: command & 0xf0 == 0xc0 -> 10).
 wire       cmd_apple_cd_op = (CDROM != 0) && (op_code[7:4] == 4'hc);
 wire       cmd10_cpl = (((cmd_group == 3'b010) || (cmd_group == 3'b001)) && (cmd_cnt == 10) && !cmd_cd_badgrp)
-                       || (cmd_apple_cd_op && (cmd_cnt == 10));
+                       || ((cmd_toolbox_op || cmd_apple_cd_op) && (cmd_cnt == 10));
 // Group 5 (0xA0-0xBF) = 12-byte CDBs, defined in SCSI-1. Nothing completed them
 // before: the target sat in PHASE_CMD_IN forever, holding BSY, so any 12-byte
 // command from any initiator wedged the bus until a reset -- a latent hang, never
@@ -1091,7 +1522,8 @@ wire       cmd_cd_eject_any = cmd_cd_eject ||
 wire  cmd_ok_hd = cmd_read || cmd_write || cmd_inquiry || cmd_test_unit_ready ||
 		  cmd_read_capacity || cmd_mode_select || cmd_format || cmd_mode_sense ||
 		  cmd_read_buffer || cmd_write_buffer || cmd_verify6 || cmd_verify10 ||
-		  cmd_request_sense;
+		  cmd_request_sense || cmd_tb_devinfo || cmd_tb_debug ||
+		  (tb_ready && (cmd_tb_fs_in || cmd_tb_send));
 
 // The CD is READ-ONLY: WRITE / FORMAT are absent, so they CHECK with ILLEGAL
 // REQUEST exactly as a real AppleCD does. cmd_cd_badgrp: the opcode byte alone.
@@ -1099,7 +1531,7 @@ wire  cmd_ok_cd = !cmd_cd_badgrp && (cmd_read || cmd_inquiry || cmd_test_unit_re
 		  cmd_read_capacity || cmd_mode_select || cmd_mode_sense ||
 		  cmd_request_sense || cmd_cd_eject || cmd_cd_toc || cmd_cd_subq ||
 		  cmd_cd_astat || cmd_cd_audio_nop || cmd_cd_reserve ||
-		  cmd_cd_prevent || cmd_cd_startstop);
+		  cmd_cd_prevent || cmd_cd_startstop || cmd_cdc_tb);
 wire  cmd_ok = (CDROM != 0) ? cmd_ok_cd : cmd_ok_hd;
 
 // ---- readiness, as the SC's handlers check it ----------------------------
@@ -1133,7 +1565,7 @@ wire  cd_toc_ok;
 wire  cd_no_media = (CDROM != 0) && (!mounted || !cd_toc_ok) && cd_needs_media;
 
 // the LUN: ILLEGAL REQUEST / $25 ($065C); INQUIRY serves byte 0 = $7F instead
-wire  cd_lun_rej = (CDROM != 0) && (cmd[1][7:5] != 3'd0) && !cmd_inquiry && !cmd_request_sense;
+wire  cd_lun_rej = (CDROM != 0) && (cmd[1][7:5] != 3'd0) && !cmd_toolbox_op && !cmd_inquiry && !cmd_request_sense;
 
 // ---- UNIT ATTENTION after a reset ---------------------------------------
 // A real drive raises UNIT ATTENTION on power-on or a bus reset and reports it
@@ -1244,7 +1676,7 @@ wire  cd_toc_bad   = cmd_cd_toc && ((cmd[1][4:0] != 5'd0) || (cmd[2] != 8'd0) ||
 wire  cd_eject_bad = cmd_cd_eject && ((cmd[1][4:1] != 4'd0) || (cmd[2] != 8'd0) || (cmd[3] != 8'd0) ||
                      (cmd[4] != 8'd0) || (cmd[5] != 8'd0) || (cmd[6] != 8'd0) || (cmd[7] != 8'd0) ||
                      (cmd[8] != 8'd0) || (cmd[9] != 8'd0));
-wire  cd_ms_bad    = cmd_mode_sense && (cd_ms_total(cmd[2][5:0]) == 7'd0);
+wire  cd_ms_bad    = cmd_mode_sense && !mode_sense_p31 && (cd_ms_total(cmd[2][5:0]) == 7'd0);
 wire  cd_ss_bad    = cmd_cd_startstop && (cmd[4][1:0] == 2'b11);
 wire  cd_field_rej = (CDROM != 0) && (cd_tur_bad || cd_toc_bad || cd_eject_bad || cd_ms_bad || cd_ss_bad);
 
@@ -1503,8 +1935,8 @@ wire [15:0] tlen10 = { cmd[7], cmd[8] };
 // and the machine freezes -- boot disk included.
 //
 // We can be driven into that state by any CDB whose length we do not know.
-// Lengths are defined for groups 0/1/2/5 and the Apple 0xC0-0xCF range; groups
-// 3, 4, 7 and 0xD0-0xDF are not, so cmd_cpl never asserts and the target sits in
+// Groups 0/1/2/5, Apple 0xC0-0xCF and Toolbox 0xD0-0xDA have known lengths.
+// Other disk commands can leave the target waiting indefinitely in the
 // COMMAND phase forever. The sources also disagree about 0xC0 EJECT (MAME: a
 // 10-byte CDB; BlueSCSI: 6), so even a "known" opcode can strand us.
 //
@@ -1633,7 +2065,9 @@ always @(posedge clk) begin
 					// continue according to command
 
 					// these commands return data
-					if(cmd_read || cmd_inquiry || cmd_read_capacity || cmd_mode_sense || cmd_read_buffer || cmd_request_sense ||
+					if(cmd_tb_fs_in || cmd_cdc_tb || cmd_tb_send_end) phase <= PHASE_TB;
+					else if(cmd_tb_send_pay) phase <= PHASE_DATA_IN;
+					else if(cmd_tb_devinfo || cmd_tb_debug_get || cmd_read || cmd_inquiry || cmd_read_capacity || cmd_mode_sense || cmd_read_buffer || cmd_request_sense ||
 					   cmd_cd_toc || cmd_cd_toc43 || cmd_cd_subq || cmd_cd_subq43 || cmd_cd_astat || cmd_cd_hdr) phase <= PHASE_DATA_OUT;
 					// these commands receive dataa
 					else if(cmd_write || cmd_mode_select || cmd_write_buffer || cmd_cd_actl) phase <= PHASE_DATA_IN;
@@ -1647,10 +2081,17 @@ always @(posedge clk) begin
 			end
 		end
 
+		else if(phase == PHASE_TB) begin
+			if(tb_state == TBS_RDY || tb_state == TBS_STREAM) begin
+				status <= tb_status;
+				phase <= (tb_len != 0) ? PHASE_DATA_OUT : PHASE_STATUS_OUT;
+			end
+		end
 		// data_done, not data_complete: a zero-length data phase never sees an
 		// ACK edge, so data_complete would never assert and the phase would hang.
 		else if(phase == PHASE_DATA_OUT) begin
 			if(data_done) begin
+				if(tb_get_abort) status <= `STATUS_CHECK_CONDITION;
 				// A read that was served unfilled sectors must not report GOOD.
 				// The bytes have already gone to the initiator, so this cannot
 				// un-corrupt the transfer -- it makes it RETRYABLE instead of
@@ -1663,7 +2104,9 @@ always @(posedge clk) begin
 		else if(phase == PHASE_DATA_IN) begin
 			if(data_done) begin
 				if(cd_msel_end && cd_msel_bad) status <= `STATUS_CHECK_CONDITION;
-				phase <= PHASE_STATUS_OUT;
+				// Never publish a partially collected upload to Main.
+				if (tb_out_stalled) status <= `STATUS_CHECK_CONDITION;
+				phase <= (cmd_tb_send && !tb_out_stalled) ? PHASE_TB : PHASE_STATUS_OUT;
 			end
 		end
 

@@ -53,6 +53,10 @@ module se30_scsi #(
   // the images: hps_io slots, one per drive - {CD, disk 1, disk 0}
   input       [2:0] img_mounted,
   input      [31:0] img_blocks,        // hps_io's img_size in 512-byte blocks
+  input         tb_mount, tb_readonly, tb_ack,
+  output [31:0] tb_lba,
+  output        tb_rd, tb_wr,
+  output [15:0] tb_din,
   output     [95:0] io_lba,            // {CD, disk 1, disk 0}
   output      [2:0] io_rd,
   output      [2:0] io_wr,
@@ -112,10 +116,29 @@ module se30_scsi #(
   // item 3)
   wire [2:0] t_holdoff;
 
+  wire file_mounted, cd_mounted, cd_rd, cd_wr, cd_ack;
+  wire [31:0] cd_lba;
+  wire [15:0] cd_din;
+  wire [1:0] file_rd, file_wr, file_ack, file_ready;
+  wire [31:0] file_lba [0:1];
+  wire [15:0] file_din [0:1];
+  assign file_ready = {1'b0, file_mounted};
+  assign file_ack[1] = 1'b0;
+
+  mac_toolbox_slot services (
+    .clk(clk), .mounted(tb_mount), .readonly(tb_readonly),
+    .lba(tb_lba), .rd(tb_rd), .wr(tb_wr), .ack(tb_ack), .buff_din(tb_din),
+    .tb_mounted(file_mounted), .tb_lba(file_lba[0]), .tb_rd(file_rd[0]), .tb_wr(file_wr[0]),
+    .tb_ack(file_ack[0]), .tb_buff_din(file_din[0]),
+    .cdtb_mounted(cd_mounted), .cdtb_lba(cd_lba), .cdtb_rd(cd_rd), .cdtb_wr(cd_wr),
+    .cdtb_ack(cd_ack), .cdtb_buff_din(cd_din));
+
   genvar i;
   generate for (i = 0; i < 2; i = i + 1) begin : g_disk
     wire signed [15:0] snd_l_nc, snd_r_nc;
-    scsi #(.ID(i[2:0]), .CDROM(0)) target (
+    scsi #(.ID(i[2:0]), .CDROM(0), .TOOLBOX_ENABLE(i == 0), .TB_ADDRW(i == 0 ? 12 : 9)) target (
+      .tb_mounted(file_ready[i]), .tb_lba(file_lba[i]), .tb_rd(file_rd[i]), .tb_wr(file_wr[i]),
+      .tb_ack(file_ack[i]), .tb_buff_din(file_din[i]), .tb_buff_wr(sd_buff_wr),
       .clk(clk), .rst(c_rst), .sys_rst(!sys_reset_n),
       .bus_busy(|t_bsy), .cd_enable(1'b0),
       .sel(c_sel), .atn(c_atn), .ack(c_ack),
@@ -135,7 +158,10 @@ module se30_scsi #(
 
   generate if (CDROM_EN != 0) begin : g_cd
     wire signed [15:0] snd_l_nc, snd_r_nc;
-    scsi #(.ID(3'd3), .CDROM(1), .CD_AUDIO(0), .SPINUP_LOG(CD_SPINUP_LOG)) target (
+    scsi #(.ID(3'd3), .CDROM(1), .CD_AUDIO(0), .SPINUP_LOG(CD_SPINUP_LOG),
+           .CDCHANGER_ENABLE(1), .TB_ADDRW(11)) target (
+      .tb_mounted(cd_mounted), .tb_lba(cd_lba), .tb_rd(cd_rd), .tb_wr(cd_wr),
+      .tb_ack(cd_ack), .tb_buff_din(cd_din), .tb_buff_wr(sd_buff_wr),
       .clk(clk), .rst(c_rst), .sys_rst(!sys_reset_n),
       .bus_busy(|t_bsy), .cd_enable(1'b1),
       .sel(c_sel), .atn(c_atn), .ack(c_ack),
@@ -150,6 +176,7 @@ module se30_scsi #(
       .data_holdoff(t_holdoff[2]),
       .cd_snd_l(snd_l_nc), .cd_snd_r(snd_r_nc));
   end else begin : g_no_cd
+    assign cd_rd = 0; assign cd_wr = 0; assign cd_lba = 0; assign cd_din = 0;
     assign t_bsy[2] = 1'b0; assign t_msg[2] = 1'b0; assign t_cd[2] = 1'b0;
     assign t_io[2] = 1'b0;  assign t_req[2] = 1'b0; assign t_dout[2] = 8'h00;
     assign io_lba[95:64] = 32'd0; assign io_rd[2] = 1'b0; assign io_wr[2] = 1'b0;

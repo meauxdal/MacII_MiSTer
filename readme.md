@@ -55,6 +55,7 @@ If you used an older test version of this core, move its `boot1.rom` and `boot2.
 ## Disks
 
 - **HDD 0** and **HDD 1** (`.img`, `.vhd`, `.hda`) are at SCSI IDs 0 and 1. An image needs an Apple partition map and driver, and [Disk Jockey](https://diskjockey.onegeekarmy.eu/) makes one that has both. Never mount the same file in both slots, and don't use a file that is read-only: the Mac isn't told, and what it writes is lost.
+- **BlueSCSI Toolbox** needs a Main build with Mac II shared slot 3 support. Mount HDD 0 and create `games/MACII/shared` for file transfers, or use the shared folder configured in Main. Put disc images in `games/MACII/CD3` for the guest CD changer. The changer works independently of the shared folder. See [the transport and verification notes](docs/BlueSCSI.md).
 - **CD** mounts data discs (`.iso`, `.toast`) in the CD-ROM drive at SCSI ID 3. The System needs Apple's CD-ROM extension to read them.
 - **Floppies** can be raw images (`.dsk`, `.img`), DiskCopy 4.2 or MOOF. They are write-protected until **Floppy write** is turned on. Set it before you mount the disk, and don't turn it off while the Mac is writing. Eject a disk from within the Mac before mounting another.
 
